@@ -56,6 +56,9 @@ extern void cpu_bootstrap(void);
 
 extern void draw_panic_dialog(void);
 
+/* Fill nwords 32-bit words at dst with pattern (osfmk/arm/bzero.s). */
+extern void memset_word(int *dst, int pattern, int nwords);
+
 #ifndef __LP64__
 extern void arm_set_threadpid_user_readonly(uint32_t * address);
 extern void arm_set_threadpid_priv_readwrite(uint32_t * address);

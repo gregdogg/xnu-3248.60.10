@@ -18,7 +18,7 @@
 #  PKTSCHED =       [ pktsched_cbq pktsched_fairq pktsched_hfsc pktsched_priq ]
 #  CLASSQ =         [ classq_blue classq_red classq_rio ]
 #  MULTIPATH =      [ multipath mptcp ]
-#  IOKIT_BASE =     [ iokit iokitcpp hibernation config_sleep iokitstats ]
+#  IOKIT_BASE =     [ iokit iokitcpp config_sleep iokitstats ]
 #  IOKIT_RELEASE =  [ IOKIT_BASE ]
 #  IOKIT_DEV =      [ IOKIT_BASE iotracking ]
 #  IOKIT_DEBUG =    [ IOKIT_BASE iotracking ]

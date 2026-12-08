@@ -157,7 +157,9 @@
 #endif
 
 
+#if defined(__i386__) || defined(__x86_64__)
 #include <i386/pmCPU.h>
+#endif
 static void		kernel_bootstrap_thread(void);
 
 static void		load_context(

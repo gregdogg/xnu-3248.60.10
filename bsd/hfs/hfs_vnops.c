@@ -2898,6 +2898,18 @@ static int hfs_move_fork(filefork_t *srcfork, cnode_t *src_cp,
 }
 
 
+/*
+ * Debug aid: if a fault occurs while hfs_fsync() juggles the truncate lock,
+ * dump the physical memory around the cnode.  The panic-hook layer only
+ * exists on x86, so other architectures build without it.
+ */
+#if defined(__i386__) || defined(__x86_64__)
+#define HFS_FSYNC_PANIC_HOOK 1
+#else
+#define HFS_FSYNC_PANIC_HOOK 0
+#endif
+
+#if HFS_FSYNC_PANIC_HOOK
 #include <i386/panic_hooks.h>
 
 struct hfs_fsync_panic_hook {
@@ -2925,6 +2937,7 @@ static void hfs_fsync_panic_hook(panic_hook_t *hook_)
 
 	kdb_log("\n");
 }
+#endif /* HFS_FSYNC_PANIC_HOOK */
 
 
 /*
@@ -2979,9 +2992,11 @@ hfs_fsync(struct vnode *vp, int waitfor, hfs_fsync_mode_t fsyncmode, struct proc
 		hfs_lock_truncate(cp, HFS_SHARED_LOCK, HFS_LOCK_DEFAULT);
 		took_trunc_lock = 1;
 
+#if HFS_FSYNC_PANIC_HOOK
 		struct hfs_fsync_panic_hook hook;
 		hook.cp = cp;
 		panic_hook(&hook.hook, hfs_fsync_panic_hook);
+#endif
 
 		if (fp->ff_unallocblocks != 0) {
 			hfs_unlock_truncate(cp, HFS_LOCK_DEFAULT);
@@ -2989,7 +3004,9 @@ hfs_fsync(struct vnode *vp, int waitfor, hfs_fsync_mode_t fsyncmode, struct proc
 			hfs_lock_truncate(cp, HFS_EXCLUSIVE_LOCK, HFS_LOCK_DEFAULT);
 		}
 
+#if HFS_FSYNC_PANIC_HOOK
 		panic_unhook(&hook.hook);
+#endif
 
 		/* Don't hold cnode lock when calling into cluster layer. */
 		(void) cluster_push(vp, waitdata ? IO_SYNC : 0);

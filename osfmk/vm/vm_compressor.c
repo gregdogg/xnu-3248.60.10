@@ -38,7 +38,13 @@
 #include <mach/mach_host.h>		/* for host_info() */
 #include <kern/ledger.h>
 
-#include <i386/misc_protos.h>
+#if defined(__i386__) || defined(__x86_64__)
+#include <i386/misc_protos.h>		/* memset_word() */
+#elif defined(__arm__)
+#include <arm/misc_protos.h>		/* memset_word() */
+#else
+#error "memset_word() not provided for this architecture"
+#endif
 
 #include <default_pager/default_pager_alerts.h>
 #include <default_pager/default_pager_object_server.h>

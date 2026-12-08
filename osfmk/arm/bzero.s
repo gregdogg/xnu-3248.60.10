@@ -157,3 +157,50 @@ L_unaligned:
 	cmp		r1, #64
 	bge		L_64ormorealigned
 	b		L_lessthan64aligned
+
+/*
+ * void memset_word(int *dst, int pattern, int nwords)
+ *
+ * Fill nwords 32-bit words at the word-aligned dst with the full 32-bit
+ * pattern (used by the VM compressor to rebuild single-value pages).
+ * Unlike memset, every store writes the whole word, so non-uniform
+ * patterns such as 0x12345678 are preserved.  r0 is left unchanged.
+ */
+	.align 2
+	.globl _memset_word
+_memset_word:
+	cmp		r2, #0
+	bxle	lr
+	mov		r12, r0
+
+	/* 8 words (32 bytes) per iteration while at least 8 remain */
+	subs	r2, r2, #8
+	blt		L_mw_tail
+
+	/* avoid r7 (frame pointer) and r9 (thread register) */
+	stmfd	sp!, { r4-r6, r8, r10-r11 }
+	mov		r3, r1
+	mov		r4, r1
+	mov		r5, r1
+	mov		r6, r1
+	mov		r8, r1
+	mov		r10, r1
+	mov		r11, r1
+
+L_mw_loop8:
+	stmia	r12!, { r1, r3-r6, r8, r10-r11 }
+	subs	r2, r2, #8
+	bge		L_mw_loop8
+
+	ldmfd	sp!, { r4-r6, r8, r10-r11 }
+
+L_mw_tail:
+	/* undo the pre-subtract: 0..7 words remain */
+	adds	r2, r2, #8
+	bxeq	lr
+
+L_mw_loop1:
+	str		r1, [r12], #4
+	subs	r2, r2, #1
+	bne		L_mw_loop1
+	bx		lr

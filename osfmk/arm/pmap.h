@@ -277,6 +277,7 @@ extern void pmap_disable_NX(pmap_t pmap);
 extern boolean_t pmap_valid_page(ppnum_t pn);
 extern void pmap_deallocate_l1(pmap_t pmap);
 extern vm_offset_t pmap_pte(pmap_t pmap, vm_offset_t virt);
+extern void pmap_expand(pmap_t map, vm_offset_t v);
 extern void pt_fake_zone_init(int);
 extern void pt_fake_zone_info(int *, vm_size_t *, vm_size_t *, vm_size_t *,
                               vm_size_t *, uint64_t *, int *, int *, int *);

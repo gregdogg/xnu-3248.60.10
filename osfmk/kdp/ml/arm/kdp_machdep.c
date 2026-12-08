@@ -440,11 +440,12 @@ void kdp_machine_init(void) {
 
     vm_map_unlock(kernel_map);
 
-    debugger_ptep = pmap_pte(kernel_pmap, debugger_window_kva);
+    /* ARM pmap_pte() returns the PTE's kernel address as a vm_offset_t. */
+    debugger_ptep = (pt_entry_t *)pmap_pte(kernel_pmap, debugger_window_kva);
 
     if (debugger_ptep == NULL) {
         pmap_expand(kernel_pmap, debugger_window_kva);
-        debugger_ptep = pmap_pte(kernel_pmap, debugger_window_kva);
+        debugger_ptep = (pt_entry_t *)pmap_pte(kernel_pmap, debugger_window_kva);
     }
 }
 

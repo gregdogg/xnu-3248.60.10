@@ -36,7 +36,9 @@
 #define _IOPMROOTDOMAINIOCTLS_H_
 
 #include <sys/ioccom.h>
-#include <i386/pmCPU.h>
+#if defined(__i386__) || defined(__x86_64__)
+#include <i386/pmCPU.h>		/* pmCPUControl(), used by informCPUStateChange() */
+#endif
 
 #define PMIOCGETVARIDINFO	_IOW('P', 25, uint64_t)
 #define PMIOCGETVARNAMEINFO	_IOW('P', 26, uint64_t)

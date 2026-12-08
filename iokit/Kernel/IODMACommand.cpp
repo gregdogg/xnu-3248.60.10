@@ -166,12 +166,12 @@ IODMACommand::cloneCommand(void *refCon)
     SegmentOptions segmentOptions =
     {
 	.fStructSize                = sizeof(segmentOptions),
-	.fNumAddressBits            = fNumAddressBits,
+	.fNumAddressBits            = static_cast<uint8_t>(fNumAddressBits),	/* <= 64 */
 	.fMaxSegmentSize            = fMaxSegmentSize,
 	.fMaxTransferSize           = fMaxTransferSize,
 	.fAlignment                 = fAlignMask + 1,
-	.fAlignmentLength           = fAlignMaskInternalSegments + 1,
-	.fAlignmentInternalSegments = fAlignMaskLength + 1
+	.fAlignmentLength           = fAlignMaskLength + 1,
+	.fAlignmentInternalSegments = fAlignMaskInternalSegments + 1
     };
 
     return (IODMACommand::withSpecification(fOutSeg, &segmentOptions,
