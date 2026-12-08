@@ -204,7 +204,9 @@ int kern_dump_arm(void)
 
 	segment_count = kdc_preflight.region_count;
 
-	uint32_t tstate_count = 0; kern_collectth_state_size(&tstate_count, &tstate_size); tstate_size += sizeof(struct thread_command);
+	/* XNU-3248 semantics: tstate_size already includes the thread_command. */
+	uint32_t tstate_count = 0;
+	kern_collectth_state_size(&tstate_count, &tstate_size);
 
 	command_size = segment_count * sizeof(kernel_segment_command_t) +
 				tstate_size;
@@ -220,7 +222,7 @@ int kern_dump_arm(void)
 	mh.cputype = _mh_execute_header.cputype;;
 	mh.cpusubtype = _mh_execute_header.cpusubtype;
 	mh.filetype = MH_CORE;
-	mh.ncmds = segment_count + 1 /* thread */;
+	mh.ncmds = segment_count + tstate_count;
 	mh.sizeofcmds = (uint32_t)command_size;
 	mh.flags = 0;
 
@@ -278,7 +280,8 @@ int kern_dump_arm(void)
 	if (tstate_size > 0) {
 		char tstate[tstate_size];
 
-		void *iter = NULL; kern_collectth_state(current_thread(), tstate, tstate_size, &iter);
+		void *iter = NULL;
+		kern_collectth_state(current_thread(), tstate, tstate_size, &iter);
 
 		if ((ret = kdp_send_crashdump_pkt (KDP_SEEK, NULL, sizeof(hoffset), &hoffset)) < 0) {
 			printf ("kdp_send_crashdump_pkt failed with error %d\n", ret);

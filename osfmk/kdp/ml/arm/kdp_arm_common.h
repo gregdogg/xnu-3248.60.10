@@ -43,7 +43,9 @@ typedef int (*pmap_traverse_callback)(vm_map_offset_t start, vm_map_offset_t end
 
 extern int pmap_traverse_present_mappings(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end, pmap_traverse_callback callback, void *context);
 
-extern size_t kern_collectth_state_size(void);
-extern void kern_collectth_state(thread_t thread, void *buffer, size_t size);
+/*
+ * kern_collectth_state_size() / kern_collectth_state() use the XNU-3248
+ * signatures declared in <kdp/kdp_core.h>.
+ */
 
 #endif /* _KDP_ARM_COMMON_H_ */

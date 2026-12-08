@@ -35,6 +35,7 @@
 #include <mach-o/loader.h>
 #include <mach/thread_status.h>
 #include <arm/thread.h>
+#include <kern/thread.h>
 
 #include <mach/machine/vm_types.h>
 #include <arm/pmap.h>
@@ -47,7 +48,54 @@ static const arm_state_hdr_t thread_flavor_array[] = {
     {ARM_THREAD_STATE, ARM_THREAD_STATE_COUNT}
 };
 
-size_t kern_collectth_state_size(void)
+/* CPSR value reported for a blocked kernel thread: SVC mode, IRQ/FIQ masked. */
+#define KDP_ARM_KERNEL_CPSR	0x000000D3
+
+/*
+ * Fill the kernel register context of 'thread' into 'ts' (pre-zeroed).
+ *
+ * - Current thread: capture the live frame here so the core file has a
+ *   usable backtrace for the thread that is taking the dump.  Inlined so
+ *   that the frame and return address belong to kern_collectth_state().
+ * - Blocked thread with a kernel stack: Switch_context (cswitch.s) saved
+ *   r4-r12, sp and lr with "stmia {r4-lr}" at machine.iss + 16, i.e. into
+ *   iss->__r[4..12], iss->__sp, iss->__lr.  Execution resumes at lr.
+ *   r0-r3 are caller-saved and not preserved by the switch.
+ * - Threads blocked with a continuation have no kernel stack and no
+ *   meaningful register state; they are left zeroed.
+ */
+static inline __attribute__((always_inline)) void
+kdp_arm_collect_kernel_regs(thread_t thread, arm_thread_state_t *ts)
+{
+    if (thread == current_thread()) {
+        uint32_t sp, cpsr;
+
+        __asm__ volatile ("mov %0, sp" : "=r" (sp));
+        __asm__ volatile ("mrs %0, cpsr" : "=r" (cpsr));
+
+        ts->__r[7] = (uint32_t)(uintptr_t)__builtin_frame_address(0);  /* Darwin ARM frame pointer */
+        ts->__sp   = sp;
+        ts->__lr   = (uint32_t)(uintptr_t)__builtin_return_address(0);
+        ts->__pc   = (uint32_t)(uintptr_t)&kern_collectth_state;
+        ts->__cpsr = cpsr;
+        return;
+    }
+
+    if (thread->kernel_stack != 0 && thread->machine.iss != NULL) {
+        const arm_saved_state_t *ss = thread->machine.iss;
+        unsigned int r;
+
+        for (r = 4; r <= 12; r++)
+            ts->__r[r] = ss->__r[r];
+        ts->__sp   = ss->__sp;
+        ts->__lr   = ss->__lr;
+        ts->__pc   = ss->__lr;
+        ts->__cpsr = KDP_ARM_KERNEL_CPSR;
+    }
+}
+
+void
+kern_collectth_state_size(uint32_t *tstate_count, size_t *ptstate_size)
 {
     unsigned int i;
     size_t tstate_size = 0;
@@ -56,14 +104,21 @@ size_t kern_collectth_state_size(void)
         tstate_size += sizeof(arm_state_hdr_t) +
             (thread_flavor_array[i].count * sizeof(int));
 
-    return tstate_size;
+    *tstate_count = 1;
+    *ptstate_size = sizeof(struct thread_command) + tstate_size;
 }
 
-void kern_collectth_state(thread_t thread, void *buffer, size_t size)
+void
+kern_collectth_state(thread_t thread, void *buffer, size_t size, void **iter)
 {
     size_t hoffset;
+    size_t tstate_size;
+    uint32_t tstate_count;
     unsigned int i;
     struct thread_command *tc;
+
+    /* Only the current thread is reported; there is no next thread. */
+    *iter = NULL;
 
     /*
      *  Fill in thread command structure.
@@ -73,9 +128,10 @@ void kern_collectth_state(thread_t thread, void *buffer, size_t size)
     if (hoffset + sizeof(struct thread_command) > size)
         return;
 
+    kern_collectth_state_size(&tstate_count, &tstate_size);
     tc = (struct thread_command *) ((uintptr_t) buffer + hoffset);
     tc->cmd = LC_THREAD;
-    tc->cmdsize = sizeof(struct thread_command) + kern_collectth_state_size();
+    tc->cmdsize = (uint32_t) tstate_size;
     hoffset += sizeof(struct thread_command);
     /*
      * Follow with a struct thread_state_flavor and
@@ -95,18 +151,14 @@ void kern_collectth_state(thread_t thread, void *buffer, size_t size)
 
         /*
          * Locate and obtain the non-volatile register context
-         * * for this kernel thread. This should ideally be
-         * * encapsulated in machine_thread_get_kern_state()
-         * * but that routine appears to have been co-opted
-         * * by CHUD to obtain pre-interrupt state.
+         * for this kernel thread.
          */
         if (thread_flavor_array[i].flavor == ARM_THREAD_STATE) {
             arm_thread_state_t *tstate =
                 (arm_thread_state_t *) ((uintptr_t) buffer + hoffset);
-            vm_offset_t kstack;
 
             bzero(tstate, ARM_THREAD_STATE_COUNT * sizeof(int));
-            // broken
+            kdp_arm_collect_kernel_regs(thread, tstate);
         } else {
             void *tstate = (void *) ((uintptr_t) buffer + hoffset);
 

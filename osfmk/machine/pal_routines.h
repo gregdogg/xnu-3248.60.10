@@ -31,6 +31,7 @@
 #if defined (__i386__) || defined(__x86_64__)
 #include "i386/pal_routines.h"
 #elif defined (__arm__)
+#include "arm/pal_routines.h"
 
 struct pal_cpu_data; /* Defined per-platform */
 struct pal_pcb; /* Defined per-platform */

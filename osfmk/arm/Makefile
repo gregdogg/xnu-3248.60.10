@@ -12,7 +12,8 @@ EXPORT_ONLY_FILES = 	\
 		    locks.h lock.h cpu_number.h \
 		cpu_capabilities.h mp.h io_map_entries.h \
 		thread.h task.h ast.h ast_types.h \
-		pmap.h machlimits.h cpu_affinity.h  asm_help.h cpu_data.h cpuid.h
+		pmap.h machlimits.h cpu_affinity.h  asm_help.h cpu_data.h cpuid.h \
+		pal_routines.h
  
 INSTALL_MD_DIR = arm
 
