@@ -31,7 +31,6 @@
  * ARM realtime clock.
  */
 
-#include <platforms.h>
 
 #include <mach/mach_types.h>
 
@@ -43,7 +42,7 @@
 #include <kern/misc_protos.h>
 #include <kern/spl.h>
 #include <kern/assert.h>
-#include <kern/etimer.h>
+#include <kern/timer_queue.h>
 #include <mach/vm_prot.h>
 #include <vm/pmap.h>
 #include <vm/vm_kern.h>         /* for kernel_map */
@@ -54,6 +53,7 @@
 
 #include <arm/machine_cpu.h>
 #include <arm/machine_routines.h>
+#include <arm/proc_reg.h>          /* PSR_MODE, PSR_USR32_MODE */
 
 #include <pexpert/pexpert.h>
 #include <pexpert/arm/boot.h>
@@ -180,7 +180,8 @@ void rtclock_intr(arm_saved_state_t * regs)
      */
 
     spl_t x = splclock();
-    etimer_intr(0, 0);
+    int user_mode = regs && ((regs->cpsr & PSR_MODE) == PSR_USR32_MODE);
+    timer_intr(user_mode, regs ? regs->pc : 0);
     splx(x);
 
     return;

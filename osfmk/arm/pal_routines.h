@@ -23,4 +23,7 @@ pal_kernel_announce(void)
 {
 }
 
+/* Defined in osfmk/arm/machine_routines.c; panic reports call it. */
+extern void panic_display_pal_info(void);
+
 #endif /* _ARM_PAL_ROUTINES_H_ */

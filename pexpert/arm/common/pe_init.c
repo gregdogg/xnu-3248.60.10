@@ -40,6 +40,7 @@
 #include <pexpert/pe_images.h>
 #include <kern/sched_prim.h>
 #include <kern/debug.h>
+#include <string.h>
 #include "boot_images.h"
 
 /* osfmk/console/serial_general.c (serial_protos.h is not exported) */
@@ -174,8 +175,9 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
              * What's the iBoot version on this bad boy? 
              */
             if (kSuccess == DTGetProperty(entry, "firmware-version", (void **) &fversion, &size)) {
-                if (fversion && (strlen(fversion) <= 32)) {
-                    ovbcopy((void *) fversion, (void *) firmware_version, strlen(fversion));
+                if (fversion) {
+                    /* Bounded and always NUL-terminated (a 32-byte version used to overrun printf). */
+                    strlcpy(firmware_version, fversion, sizeof(firmware_version));
                 }
             }
             /*

@@ -6,7 +6,6 @@
 #define _OS_OSBYTEORDERARM_H
 
 #include <stdint.h>
-#include <arm/arch.h> /* for _ARM_ARCH_6 */
 
 #if !defined(OS_INLINE)
 # if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
@@ -16,65 +15,9 @@
 # endif
 #endif
 
-/* Generic byte swapping functions. */
+/* Generic byte swapping functions (shared with <libkern/_OSByteOrder.h>). */
 
-OS_INLINE
-uint16_t
-_OSSwapInt16(
-    uint16_t        data
-)
-{
-#if defined(__llvm__)
-  data = (data << 8 | data >> 8);
-#elif defined(_ARM_ARCH_6)
-  __asm__ ("rev16 %0, %1\n" : "=l" (data) : "l" (data));
-#else
-  data = (data << 8 | data >> 8);
-#endif
-
-  return data;
-}
-
-OS_INLINE
-uint32_t
-_OSSwapInt32(
-    uint32_t        data
-)
-{
-#if defined(__llvm__)
-  data = __builtin_bswap32(data);
-#elif defined(_ARM_ARCH_6)
-  __asm__ ("rev %0, %1\n" : "=l" (data) : "l" (data));
-#else
-  /* This actually generates the best code */
-  data = (((data ^ (data >> 16 | (data << 16))) & 0xFF00FFFF) >> 8) ^ (data >> 8 | data << 24);
-#endif
-
-  return data;
-}
-
-OS_INLINE
-uint64_t
-_OSSwapInt64(
-    uint64_t        data
-)
-{
-#if defined(__llvm__)
-    return __builtin_bswap64(data);
-#else
-    union {
-        uint64_t ull;
-        uint32_t ul[2];
-    } u;
-
-    /* This actually generates the best code */
-    u.ul[0] = (uint32_t)(data >> 32);
-    u.ul[1] = (uint32_t)(data & 0xffffffff);
-    u.ul[0] = _OSSwapInt32(u.ul[0]);
-    u.ul[1] = _OSSwapInt32(u.ul[1]);
-    return u.ull;
-#endif
-}
+#include <libkern/arm/_OSByteOrder.h>
 
 /* Functions for byte reversed loads. */
 
@@ -157,7 +100,13 @@ OSWriteSwapInt64(
     uint64_t         data
 )
 {
-    *(volatile uint64_t *)((volatile uintptr_t)base + offset) = _OSSwapInt64(data);
+    /*
+     * Two word stores, mirroring OSReadSwapInt64: a single 64-bit store may
+     * become STRD/STM, which faults on addresses that are not word aligned.
+     */
+    volatile uint32_t * outp = (volatile uint32_t *)((volatile uintptr_t)base + offset);
+    outp[0] = _OSSwapInt32((uint32_t)(data >> 32));
+    outp[1] = _OSSwapInt32((uint32_t)data);
 }
 
 #endif /* ! _OS_OSBYTEORDERARM_H */

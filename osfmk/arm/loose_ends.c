@@ -414,35 +414,37 @@ void fillPage(ppnum_t pa, unsigned int fill)
  */
 kern_return_t copypv(addr64_t src64, addr64_t snk64, unsigned int size, int which)
 {
-    addr64_t src64_virt, snk64_virt;
-    int bothphys = 0;
+    vm_offset_t src_kva = 0, snk_kva = 0;
+    int error = 0;
 
     if ((which & (cppvPsrc | cppvPsnk)) == 0)   /* Make sure that only one is virtual */
         panic("copypv: no more than 1 parameter may be virtual\n"); /* Not allowed */
 
-    if ((which & (cppvPsrc | cppvPsnk)) == (cppvPsrc | cppvPsnk))
-        bothphys = 1;           /* both are physical */
-
-    /*
-     * Do a physical copy in if requested, else, move data out. 
-     */
+    /* RAM is linearly mapped, so a physical range is one kernel virtual range. */
     if (which & cppvPsrc)
-        src64 = phys_to_virt(src64);
-
+        src_kva = phys_to_virt((vm_offset_t) src64);
     if (which & cppvPsnk)
-        snk64 = phys_to_virt(snk64);
+        snk_kva = phys_to_virt((vm_offset_t) snk64);
 
-    /*
-     * If it's a kernel copy, use ovbcopy. 
-     */
-    if (!(which & (cppvKmap | cppvPsrc)))
-        copyout(src64, snk64, size);
-    else if (!(which & (cppvKmap | cppvPsrc)))
-        copyin(src64, snk64, size);
-    else
-        bcopy(src64, snk64, size);
+    if ((which & cppvFsrc) && (which & cppvPsrc))
+        flush_dcache((vm_offset_t) src64, size, TRUE);  /* flush source before move */
 
-    return KERN_SUCCESS;
+    if ((which & (cppvPsrc | cppvPsnk)) == (cppvPsrc | cppvPsnk) || (which & cppvKmap)) {
+        /* Both physical, or the virtual side is a kernel address. */
+        bcopy((which & cppvPsrc) ? (void *) src_kva : (void *) (uintptr_t) src64,
+              (which & cppvPsnk) ? (void *) snk_kva : (void *) (uintptr_t) snk64, size);
+    } else if (which & cppvPsrc) {
+        /* Physical -> current user map. */
+        error = copyout((const void *) src_kva, (user_addr_t) snk64, size);
+    } else {
+        /* Current user map -> physical. */
+        error = copyin((user_addr_t) src64, (void *) snk_kva, size);
+    }
+
+    if ((which & cppvFsnk) && (which & cppvPsnk))
+        flush_dcache((vm_offset_t) snk64, size, TRUE);  /* flush sink after move */
+
+    return error ? KERN_FAILURE : KERN_SUCCESS;
 }
 
 void bzero_phys_nc(addr64_t src64, uint32_t bytes)

@@ -15,7 +15,8 @@ EXPINC_SUBDIRS = ${INSTINC_SUBDIRS}
 EXPINC_SUBDIRS_ARM = ${INSTINC_SUBDIRS_ARM}
 
 DATAFILES = \
-          OSByteOrder.h
+          OSByteOrder.h \
+          _OSByteOrder.h
 
 INSTALL_MD_LIST	= ${DATAFILES}
 

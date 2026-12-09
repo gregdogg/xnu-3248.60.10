@@ -43,6 +43,7 @@ extern unsigned int LcksOpts;
 
 #define enaLkDeb		0x00000001  /* Request debug in default attribute */
 #define enaLkStat		0x00000002  /* Request statistic in default attribute */
+#define disLkRWPrio		0x00000004  /* Disable RW lock priority promotion */
 
 #endif
 
@@ -137,6 +138,14 @@ typedef struct _lck_mtx_ext_ {
 #define	LCK_MTX_ATTR_DEBUGb	0
 #define	LCK_MTX_ATTR_STAT	0x2
 #define	LCK_MTX_ATTR_STATb	1
+
+/*
+ * Wait event for a contended mutex: the address of its last word, as on
+ * i386.  kern/locks.c uses it on both sides (lck_mtx_lock_wait sleeps on it,
+ * lck_mtx_unlock_wakeup/lck_mtx_lock_acquire wake it), and hw_lock.s only
+ * calls those functions, so the value just has to be unique per mutex.
+ */
+#define LCK_MTX_EVENT(lck) ((event_t)(((unsigned int*)(lck))+(sizeof(lck_mtx_t)-1)/sizeof(unsigned int)))
 
 #else
 #ifdef	KERNEL_PRIVATE

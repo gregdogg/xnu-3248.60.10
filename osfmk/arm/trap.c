@@ -52,6 +52,15 @@
 #include <libkern/OSByteOrder.h>
 #include <arm/armops.h>
 
+/* Defined in bsd, kdp and machine_routines_asm.s. */
+extern char *proc_name_address(void *p);
+extern int proc_pid(void *p);
+extern void kdp_raise_exception(unsigned int exception, unsigned int code,
+                                unsigned int subcode, void *saved_state);
+extern void Halt_system(void);
+extern void __disable_preemption(void);
+extern void __enable_preemption(void);
+
 #define ANSI_COLOR_RED     "\x1b[31m"
 #define ANSI_COLOR_GREEN   "\x1b[32m"
 #define ANSI_COLOR_YELLOW  "\x1b[33m"
@@ -243,16 +252,18 @@ void sleh_abort(void *context, int reason)
                  */
                 __abort_count--;
                 code =
-                    vm_fault(map, vm_map_trunc_page(arm_ctx->pc),
+                    vm_fault(map, vm_map_trunc_page(arm_ctx->pc, PAGE_MASK),
                              (VM_PROT_EXECUTE | VM_PROT_READ), FALSE,
-                             THREAD_UNINT, NULL, vm_map_trunc_page(0));
+                             THREAD_UNINT, NULL, 0);
 
                 if (code != KERN_SUCCESS) {
 
-                    if (current_debugger) {
-                        if (kdp_raise_exception(EXC_BREAKPOINT, 0, 0, arm_ctx))
-                            return;
-                    }
+                    /*
+                     * Let an attached debugger look first.  kdp_raise_exception()
+                     * returns nothing, and resuming would re-fault, so panic after.
+                     */
+                    if (current_debugger)
+                        kdp_raise_exception(EXC_BREAKPOINT, 0, 0, arm_ctx);
 
                     /*
                      * Still, die in a fire.
@@ -288,20 +299,20 @@ void sleh_abort(void *context, int reason)
                  */
                 __abort_count--;
                 code =
-                    vm_fault(map, vm_map_trunc_page(dfar),
+                    vm_fault(map, vm_map_trunc_page(dfar, PAGE_MASK),
                              (dfsr & 0x800) ? (VM_PROT_READ | VM_PROT_WRITE)
                              : (VM_PROT_READ), FALSE, THREAD_UNINT, NULL,
-                             vm_map_trunc_page(0));
+                             0);
 
                 if (code != KERN_SUCCESS) {
                     /*
                      * Still, die in a fire.
                      */
                     code =
-                        vm_fault(kernel_map, vm_map_trunc_page(dfar),
+                        vm_fault(kernel_map, vm_map_trunc_page(dfar, PAGE_MASK),
                                  (dfsr & 0x800) ? (VM_PROT_READ | VM_PROT_WRITE)
                                  : (VM_PROT_READ), FALSE, THREAD_UNINT, NULL,
-                                 vm_map_trunc_page(0));
+                                 0);
                     if (code != KERN_SUCCESS) {
                         /*
                          * Attempt to fault the page against the kernel map.
@@ -337,7 +348,7 @@ void sleh_abort(void *context, int reason)
 
                             arm_ctx->pc = thread->recover;
                             arm_ctx->cpsr &= ~(1 << 5);
-                            thread->recover = NULL;
+                            thread->recover = 0;
                             return;
                         }
                     }
@@ -372,9 +383,9 @@ void sleh_abort(void *context, int reason)
                 assert(get_preemption_level() == 0);
                 __abort_count--;
                 code =
-                    vm_fault(map, vm_map_trunc_page(arm_ctx->pc),
+                    vm_fault(map, vm_map_trunc_page(arm_ctx->pc, PAGE_MASK),
                              (VM_PROT_EXECUTE | VM_PROT_READ), FALSE,
-                             THREAD_UNINT, NULL, vm_map_trunc_page(0));
+                             THREAD_UNINT, NULL, 0);
 
                 /*
                  * Additionally, see if we can fault one page higher as the instruction
@@ -384,9 +395,9 @@ void sleh_abort(void *context, int reason)
                  * to not abort.
                  */
                 if((arm_ctx->pc & 0xfff) >= 0xff0)
-                    vm_fault(map, vm_map_trunc_page(arm_ctx->pc) + PAGE_SIZE,
+                    vm_fault(map, vm_map_trunc_page(arm_ctx->pc, PAGE_MASK) + PAGE_SIZE,
                              (VM_PROT_EXECUTE | VM_PROT_READ), FALSE,
-                             THREAD_UNINT, NULL, vm_map_trunc_page(0));
+                             THREAD_UNINT, NULL, 0);
 
                 if ((code != KERN_SUCCESS) && (code != KERN_ABORTED)) {
                     exception_type = EXC_BAD_ACCESS;
@@ -443,10 +454,10 @@ void sleh_abort(void *context, int reason)
                 assert(get_preemption_level() == 0);
                 __abort_count--;
                 code =
-                    vm_fault(map, vm_map_trunc_page(dfar),
+                    vm_fault(map, vm_map_trunc_page(dfar, PAGE_MASK),
                              (dfsr & 0x800) ? (VM_PROT_READ | VM_PROT_WRITE)
                              : (VM_PROT_READ), FALSE, THREAD_UNINT, NULL,
-                             vm_map_trunc_page(0));
+                             0);
                 if ((code != KERN_SUCCESS) && (code != KERN_ABORTED)) {
                     exception_type = EXC_BAD_ACCESS;
                     exception_subcode = 0;
@@ -601,7 +612,7 @@ void sleh_undef(arm_saved_state_t * state)
          */
         spl_t spl = splhigh();
         thumb_offset = (arm_ctx->cpsr & (1 << 5)) ? 1 : 0;
-        copyin((uint8_t *) (arm_ctx->pc + thumb_offset), &instruction,
+        copyin((user_addr_t) (arm_ctx->pc + thumb_offset), &instruction,
                sizeof(uint32_t));
         splx(spl);
 

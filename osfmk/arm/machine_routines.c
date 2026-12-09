@@ -528,3 +528,99 @@ ml_phys_read_write_comb_gen(unsigned int, unsigned int, addr64_t, _word_64)
 
 ml_phys_read_write_comb_gen(unsigned long long, unsigned long long, vm_offset_t, _double) 
 ml_phys_read_write_comb_gen(unsigned long long, unsigned long long, addr64_t, _double_64)
+
+/*
+ * XNU-3248 machine interfaces.  These replace stubs.s entries that would
+ * have panicked (several are reachable from user space or from spin loops).
+ */
+#include <kern/thread_call.h>
+#include <kern/timer_queue.h>
+#include <kern/task.h>
+
+extern void timer_queue_expire_rescan(void *arg);
+
+/* Nothing on this platform can stall a CPU long enough to excuse a timeout. */
+boolean_t machine_timeout_suspended(void)
+{
+    return FALSE;
+}
+
+static boolean_t ml_timer_evaluation_in_progress = FALSE;
+uint32_t ml_timer_eager_evaluations;
+uint64_t ml_timer_eager_evaluation_max;
+decl_simple_lock_data(static, ml_timer_evaluation_slock);
+static boolean_t ml_timer_evaluation_slock_inited = FALSE;
+
+/* Eagerly evaluate all pending timer and thread callouts. */
+void ml_timer_evaluate(void)
+{
+    uint64_t te_start, te_end;
+    boolean_t istate;
+
+    if (!ml_timer_evaluation_slock_inited) {
+        simple_lock_init(&ml_timer_evaluation_slock, 0);
+        ml_timer_evaluation_slock_inited = TRUE;
+    }
+
+    te_start = mach_absolute_time();
+    simple_lock(&ml_timer_evaluation_slock);
+    ml_timer_evaluation_in_progress = TRUE;
+    thread_call_delayed_timer_rescan_all();
+
+    /* Single CPU: run the rescan here, as the IPI handler would. */
+    istate = ml_set_interrupts_enabled(FALSE);
+    timer_queue_expire_rescan(NULL);
+    ml_set_interrupts_enabled(istate);
+
+    ml_timer_evaluation_in_progress = FALSE;
+    ml_timer_eager_evaluations++;
+    te_end = mach_absolute_time();
+    ml_timer_eager_evaluation_max = MAX(ml_timer_eager_evaluation_max, (te_end - te_start));
+    simple_unlock(&ml_timer_evaluation_slock);
+}
+
+boolean_t ml_timer_forced_evaluation(void)
+{
+    return ml_timer_evaluation_in_progress;
+}
+
+void ml_gpu_stat_update(uint64_t gpu_ns_delta)
+{
+    current_thread()->machine.thread_gpu_ns += gpu_ns_delta;
+}
+
+uint64_t ml_gpu_stat(thread_t t)
+{
+    return t->machine.thread_gpu_ns;
+}
+
+/* No task-wide machine state (x86 uses this for debug registers). */
+kern_return_t machine_task_get_state(__unused task_t task, __unused int flavor,
+                                     __unused thread_state_t state,
+                                     __unused mach_msg_type_number_t *state_count)
+{
+    return KERN_INVALID_ARGUMENT;
+}
+
+kern_return_t machine_task_set_state(__unused task_t task, __unused int flavor,
+                                     __unused thread_state_t state,
+                                     __unused mach_msg_type_number_t state_count)
+{
+    return KERN_INVALID_ARGUMENT;
+}
+
+/* ARMv7 has no trace flag; ptrace(PT_STEP) gets EINVAL instead of a panic. */
+kern_return_t thread_setsinglestep(__unused thread_t thread, __unused int on)
+{
+    return KERN_FAILURE;
+}
+
+/* TLB invalidation is synchronous on this single-CPU port. */
+void handle_pending_TLB_flushes(void)
+{
+}
+
+/* No platform-abstraction details to add to a panic report. */
+void panic_display_pal_info(void)
+{
+}

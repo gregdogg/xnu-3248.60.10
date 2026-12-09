@@ -40,9 +40,12 @@
 
 boolean_t do_power_save = TRUE;
 
-void thread_tell_urgency(int urgency, uint64_t rt_period, uint64_t rt_deadline)
+void thread_tell_urgency(int urgency, uint64_t rt_period, uint64_t rt_deadline,
+                         uint64_t sched_latency, thread_t nthread)
 {
-    return;
+    /* No CPU power management on this platform. */
+    (void) urgency; (void) rt_period; (void) rt_deadline;
+    (void) sched_latency; (void) nthread;
 }
 
 boolean_t machine_processor_is_inactive(processor_t processor)

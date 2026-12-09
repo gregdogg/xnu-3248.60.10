@@ -262,5 +262,18 @@ void interrupt_latency_tracker_setup(void);
 void interrupt_reset_latency_stats(void);
 void interrupt_populate_latency_stats(char *, unsigned);
 
+/* XNU-3248 machine interfaces (see osfmk/i386/machine_routines.h). */
+boolean_t machine_timeout_suspended(void);
+void ml_timer_evaluate(void);
+boolean_t ml_timer_forced_evaluation(void);
+void ml_gpu_stat_update(uint64_t);
+uint64_t ml_gpu_stat(thread_t);
+
+#if TCOAL_INSTRUMENT
+#define TCOAL_DEBUG KERNEL_DEBUG_CONSTANT
+#else
+#define TCOAL_DEBUG(x, a, b, c, d, e) do { } while(0)
+#endif /* TCOAL_INSTRUMENT */
+
 #endif                          /* XNU_KERNEL_PRIVATE */
 #endif                          /* _ARM_MACHINE_ROUTINES_H_ */

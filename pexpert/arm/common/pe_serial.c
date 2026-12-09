@@ -30,6 +30,7 @@
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/arm/boot.h>
+#include <kern/debug.h>
 
 extern int pe_initialized;
 

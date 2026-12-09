@@ -40,6 +40,7 @@
 #include <kern/thread.h>
 #include <kern/lock.h>
 #include <kern/ledger.h>
+#include <arm/mp.h>		/* MAX_CPUS etc., as i386/pmap.h does */
 
 #ifdef MACH_KERNEL_PRIVATE
 #include <pexpert/arm/boot.h>
@@ -266,6 +267,7 @@ extern int pmap_map_block_rc(pmap_t pmap, addr64_t va, ppnum_t pa,
                              unsigned int flags);
 
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+extern ppnum_t pmap_find_phys_fvtp(pmap_t pmap, addr64_t va);
 extern void MapUserMemoryWindowInit(void);
 extern addr64_t MapUserMemoryWindow(vm_map_t map, addr64_t va);
 extern boolean_t pmap_eligible_for_execute(ppnum_t pa);

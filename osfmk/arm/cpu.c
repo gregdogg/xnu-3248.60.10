@@ -80,7 +80,7 @@
 #include <arm/machine_routines.h>
 #include <vm/vm_kern.h>
 #include <kern/timer_call.h>
-#include <kern/etimer.h>
+#include <kern/timer_queue.h>
 #include <kern/processor.h>
 #include <arm/misc_protos.h>
 #include <mach/machine.h>
@@ -814,6 +814,9 @@ void identify_arm_cpu(void)
  *
  * Initialize core processor data for CPU #0 during initialization.
  */
+/* Per-CPU data pointers, indexed by CPU number (see cpu_datap()). */
+cpu_data_t *cpu_data_ptr[MAX_CPUS];
+
 void cpu_bootstrap(void)
 {
     cpu_data_ptr[0] = &cpu_data_master;
@@ -842,7 +845,7 @@ void cpu_init(void)
 {
     cpu_data_t *cdp = current_cpu_datap();
 
-    timer_call_initialize_queue(&cdp->rt_timer.queue);
+    timer_call_queue_init(&cdp->rt_timer.queue);
     cdp->rt_timer.deadline = EndOfAllTime;
 
     cdp->cpu_type = CPU_TYPE_ARM;
@@ -917,7 +920,7 @@ processor_t cpu_processor_alloc(boolean_t is_boot_cpu)
     /*
      * Allocate a new processor. 
      */
-    ret = kmem_alloc(kernel_map, (vm_offset_t *) & proc, sizeof(*proc));
+    ret = kmem_alloc(kernel_map, (vm_offset_t *) & proc, sizeof(*proc), VM_KERN_MEMORY_OSFMK);
     if (ret != KERN_SUCCESS)
         return NULL;
 

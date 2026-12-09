@@ -54,7 +54,6 @@
  * ARM machine startup functions
  */
 
-#include <platforms.h>
 #include <mach/arm/vm_param.h>
 #include <string.h>
 #include <sys/time.h>

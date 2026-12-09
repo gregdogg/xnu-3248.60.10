@@ -358,7 +358,7 @@ void
 lck_attr_setdefault(
 	lck_attr_t	*attr)
 {
-#if   __i386__ || __x86_64__
+#if   __i386__ || __x86_64__ || __arm__
 #if     !DEBUG
  	if (LcksOpts & enaLkDeb)
  		attr->lck_attr_val =  LCK_ATTR_DEBUG;

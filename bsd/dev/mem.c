@@ -94,7 +94,7 @@ boolean_t dev_kmem_mask_top_bit;
 
 void dev_kmem_init(void);
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__arm__)
 extern addr64_t  kvtophys(vm_offset_t va); 
 #else
 #error need kvtophys prototype

@@ -2774,7 +2774,7 @@ kauth_cred_cache_lookup(int from, int to, void *src, void *dst)
 	
 	error = kauth_resolver_submit(&el, extend_data);
 
-	DTRACE_PROC2(kauth__id__resolver__returned, int, error, struct kauth_identity_extlookup *, &el)
+	DTRACE_PROC2(kauth__id__resolver__returned, int, error, struct kauth_identity_extlookup *, &el);
 	
 	KAUTH_DEBUG("CACHE - resolver returned %d", error);
 

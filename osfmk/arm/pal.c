@@ -33,6 +33,7 @@
 
 #include <mach/mach_types.h>
 #include <machine/pal_routines.h>
+#include <arm/misc_protos.h>
 
 /* Serial routines */
 int pal_serial_init(void)

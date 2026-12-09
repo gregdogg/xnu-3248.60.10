@@ -63,7 +63,6 @@
  * Device switch for i386 AT (now ARM) bus.
  */
 
-#include <platforms.h>
 #include <types.h>
 #include <kern/clock.h>
 

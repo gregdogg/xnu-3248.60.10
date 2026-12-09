@@ -155,6 +155,35 @@ x86_64_validate_stackptr(vm_offset_t stackptr)
 		return 0;
 	return 1;
 }
+#elif __arm__
+/*
+ * Darwin ARMv7 frame records (ARM and Thumb alike): r7 points at
+ * { saved r7, saved lr }, the layout panic_arm_backtrace() walks.
+ */
+#define arm_RETURN_OFFSET 4
+static unsigned int
+arm_validate_raddr(vm_offset_t raddr)
+{
+	return ((raddr > VM_MIN_KERNEL_AND_KEXT_ADDRESS) &&
+	    (raddr < VM_MAX_KERNEL_ADDRESS));
+}
+static unsigned int
+arm_validate_stackptr(vm_offset_t stackptr)
+{
+	/* Existence and alignment check */
+	if (!stackptr || (stackptr & 0x3) || !arm_validate_raddr(stackptr))
+		return 0;
+
+	/* Is a virtual->physical translation present? */
+	if (!kvtophys(stackptr))
+		return 0;
+
+	/* The saved lr may sit on the next page; check it is mapped too. */
+	if (((PAGE_SIZE - (stackptr & PAGE_MASK)) < (arm_RETURN_OFFSET + sizeof(vm_offset_t))) &&
+	    !kvtophys(stackptr + arm_RETURN_OFFSET))
+		return 0;
+	return 1;
+}
 #endif
 
 void
@@ -213,6 +242,37 @@ unsigned OSBacktrace(void **bt, unsigned maxAddrs)
 	    bt[frame_index] = (void *) raddr;
     }
 pad:
+    frame = frame_index;
+
+    for ( ; frame_index < maxAddrs; frame_index++)
+	    bt[frame_index] = (void *) 0;
+#elif __arm__
+#define SANE_arm_FRAME_SIZE (kernel_stack_size >> 1)
+    vm_offset_t stackptr, stackptr_prev, raddr;
+    unsigned frame_index = 0;
+
+    stackptr = (vm_offset_t) __builtin_frame_address(0);	/* r7 */
+
+    for ( ; frame_index < maxAddrs; frame_index++) {
+	    if (!arm_validate_stackptr(stackptr))
+		    break;
+
+	    raddr = *((vm_offset_t *) (stackptr + arm_RETURN_OFFSET));
+	    if (!arm_validate_raddr(raddr))
+		    break;
+
+	    /* Drop the Thumb bit so callers see the instruction address. */
+	    bt[frame_index] = (void *) (raddr & ~(vm_offset_t)1);
+
+	    stackptr_prev = stackptr;
+	    stackptr = *((vm_offset_t *) stackptr_prev);
+
+	    /* Stack grows downwards; stop on loops or absurd jumps. */
+	    if (stackptr <= stackptr_prev)
+		    break;
+	    if ((stackptr - stackptr_prev) > SANE_arm_FRAME_SIZE)
+		    break;
+    }
     frame = frame_index;
 
     for ( ; frame_index < maxAddrs; frame_index++)

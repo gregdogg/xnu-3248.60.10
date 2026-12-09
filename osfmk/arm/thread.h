@@ -82,6 +82,8 @@ struct machine_thread {
 #ifdef	MACH_BSD
     uint64_t cthread_self;      /* for use of cthread package  */
 #endif
+
+    uint64_t thread_gpu_ns;     /* GPU time charged to this thread (ml_gpu_stat) */
 };
 typedef struct machine_thread *pcb_t;
 

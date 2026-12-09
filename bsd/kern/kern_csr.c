@@ -36,6 +36,11 @@
 /* enable enforcement by default */
 static int csr_allow_all = 0;
 
+#if defined(__i386__) || defined(__x86_64__)
+
+#define csr_booter_config_mode() \
+	((((boot_args *)PE_state.bootArgs)->flags & kBootArgsFlagCSRConfigMode) != 0)
+
 void
 csr_init(void)
 {
@@ -59,11 +64,40 @@ csr_get_active_config(csr_config_t *config)
 	return 0;
 }
 
+#else /* !x86 */
+
+/*
+ * The ARM booter's boot_args carry no CSR fields, so the active
+ * configuration comes from the "csr-active-config" boot-arg (default 0:
+ * everything enforced, as on a Mac whose booter passes no CSR flags).
+ * There is no booter configuration mode on ARM.
+ */
+static csr_config_t csr_boot_config = 0;
+
+#define csr_booter_config_mode() 0
+
+void
+csr_init(void)
+{
+	csr_config_t config = 0;
+
+	if (PE_parse_boot_argn("csr-active-config", &config, sizeof(config)))
+		csr_boot_config = config & CSR_VALID_FLAGS;
+}
+
+int
+csr_get_active_config(csr_config_t *config)
+{
+	*config = csr_boot_config;
+	return 0;
+}
+
+#endif /* !x86 */
+
 int
 csr_check(csr_config_t mask)
 {
-	boot_args *args = (boot_args *)PE_state.bootArgs;
-	if ((mask & CSR_ALLOW_DEVICE_CONFIGURATION) && !(args->flags & kBootArgsFlagCSRConfigMode))
+	if ((mask & CSR_ALLOW_DEVICE_CONFIGURATION) && !csr_booter_config_mode())
 		return EPERM;
 
 	if (csr_allow_all) {

@@ -81,4 +81,17 @@ void cache_initialize(void);
 void get_cachetype_cp15();
 void identify_arm_cpu(void);
 
+void machine_startup(void);
+void ovbcopy(void *from, void *to, vm_size_t bytes);
+
+/* machine_routines_asm.s / armv/cache.s */
+void set_mmu_ttb(uint32_t ttb_phys);
+void set_mmu_ttb_alt(uint32_t ttb_phys);
+void set_mmu_ttbcr(uint32_t ttbcr);
+void flush_mmu_tlb(void);
+
+/* pexpert/arm/common/pe_serial.c */
+void serial_putc(char c);
+int serial_getc(void);
+
 #endif

@@ -337,9 +337,14 @@ get_target_machine_info(KXLDObject *object, cpu_type_t cputype __unused,
     object->cpusubtype = CPU_SUBTYPE_X86_64_ALL;
 #endif
     return KERN_SUCCESS;
-#else 
-    kxld_log(kKxldLogLinking, kKxldLogErr, 
-        kKxldLogArchNotSupported, _mh_execute_header->cputype);
+#elif defined(__arm__)
+    /* Kexts link against the running kernel, so take its own CPU type. */
+    object->cputype = _mh_execute_header.cputype;
+    object->cpusubtype = _mh_execute_header.cpusubtype;
+    return KERN_SUCCESS;
+#else
+    kxld_log(kKxldLogLinking, kKxldLogErr,
+        kKxldLogArchNotSupported, _mh_execute_header.cputype);
     return KERN_NOT_SUPPORTED;
 #endif /* Supported architecture defines */
 

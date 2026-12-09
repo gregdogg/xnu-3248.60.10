@@ -530,7 +530,7 @@ void thread_set_child(thread_t child, int pid)
  *
  * Set the thread state (used for psynch support).
  */
-void thread_set_wq_state32(thread_t thread, thread_state_t tstate)
+kern_return_t thread_set_wq_state32(thread_t thread, thread_state_t tstate)
 {
     arm_thread_state_t *state;
     arm_saved_state_t *saved_state;
@@ -565,5 +565,5 @@ void thread_set_wq_state32(thread_t thread, thread_state_t tstate)
         splx(s);
     }
 
-    return;
+    return KERN_SUCCESS;
 }

@@ -2946,7 +2946,8 @@ static void do_waitq_select_n_locked(struct waitq_select_args *args)
 	 *   leave it alone.
 	 */
 	if (global_q && (queue_empty(&waitq->waitq_queue) || *nthreads == 0))
-		waitq->waitq_eventmask = (typeof(waitq->waitq_eventmask))eventmask;
+		/* typeof() of a bit-field is rejected by newer clang; mask explicitly. */
+		waitq->waitq_eventmask = (uint32_t)(eventmask & ((1U << _EVENT_MASK_BITS) - 1));
 
 	/*
 	 * Grab the first thread in the queue if no other thread was selected.

@@ -1691,7 +1691,7 @@ vm_offset_t io_map(vm_offset_t phys_addr, vm_size_t size, unsigned int flags)
 
         (void) pmap_map_bd(start, phys_addr, phys_addr + round_page(size), VM_PROT_READ | VM_PROT_WRITE, flags);
     } else {
-        (void) kmem_alloc_pageable(kernel_map, &start, round_page(size));
+        (void) kmem_alloc_pageable(kernel_map, &start, round_page(size), VM_KERN_MEMORY_PMAP);
         (void) pmap_map(start, phys_addr, phys_addr + round_page(size), VM_PROT_READ | VM_PROT_WRITE, flags);
     }
 
@@ -2429,7 +2429,7 @@ unsigned int pmap_get_refmod(ppnum_t pn)
  */
 void pmap_enter(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm_prot_t prot, vm_prot_t fault_type, unsigned int flags, boolean_t wired)
 {
-    pmap_enter_options(pmap, va, pa, prot, fault_type, flags, wired, 0);
+    pmap_enter_options(pmap, va, pa, prot, fault_type, flags, wired, 0, NULL);
 }
 
 /**
@@ -2462,7 +2462,7 @@ vm_page_t pmap_grab_page(pmap_t pmap)
      * Wire our new page.
      */
     vm_page_lockspin_queues();
-    vm_page_wire(page);
+    vm_page_wire(page, VM_KERN_MEMORY_PTE, TRUE);
     vm_page_unlock_queues();
 
     /*
@@ -2833,7 +2833,7 @@ void pmap_expand(pmap_t map, vm_offset_t v)
  * Create a translation entry for a PA->VA mappings with additional options.
  * Called from vm_fault.
  */
-kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm_prot_t prot, vm_prot_t fault_type, unsigned int flags, boolean_t wired, unsigned int options)
+kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm_prot_t prot, vm_prot_t fault_type, unsigned int flags, boolean_t wired, unsigned int options, __unused void *arg)
 {
     spl_t spl;
     pt_entry_t pte;
@@ -3156,7 +3156,7 @@ void pmap_init(void)
      * for every physical page that exists in the system.
      */
     s = (mem_size / PAGE_SIZE) * sizeof(pv_entry);
-    if (kernel_memory_allocate(kernel_map, &pv_root, s, 0, KMA_KOBJECT | KMA_PERMANENT) != KERN_SUCCESS)
+    if (kernel_memory_allocate(kernel_map, &pv_root, s, 0, KMA_KOBJECT | KMA_PERMANENT, VM_KERN_MEMORY_PMAP) != KERN_SUCCESS)
         panic("pmap_init: failed to allocate pv table!");
 
     /*
@@ -3184,7 +3184,7 @@ void pmap_init(void)
                      + pv_lock_table_size((mem_size / PAGE_SIZE))
                      + pv_hash_lock_table_size((npvhash + 1))
                      + (mem_size / PAGE_SIZE));
-    if (kernel_memory_allocate(kernel_map, &pv_root, s, 0, KMA_KOBJECT | KMA_PERMANENT) != KERN_SUCCESS)
+    if (kernel_memory_allocate(kernel_map, &pv_root, s, 0, KMA_KOBJECT | KMA_PERMANENT, VM_KERN_MEMORY_PMAP) != KERN_SUCCESS)
         panic("pmap_init: failed to allocate pv hash table!");
 
     /*
@@ -4207,3 +4207,117 @@ void pt_fake_zone_info(int *count, vm_size_t * cur_size, vm_size_t * max_size, v
     *exhaustable = 0;
     *caller_acct = 1;
 }
+
+/*
+ * XNU-3248 pmap interfaces built on the existing ARM primitives.
+ *
+ * The *_options variants accept PMAP_OPTIONS_* hints.  The ARM primitives
+ * always invalidate the TLB before returning, which is a valid (if eager)
+ * implementation of every option: PMAP_OPTIONS_NOFLUSH only *permits* the
+ * caller to defer the flush to pmap_flush().  Compressor accounting hints
+ * (PMAP_OPTIONS_COMPRESSOR etc.) have no ledger support on this port.
+ */
+
+void pmap_remove_options(pmap_t map, vm_map_offset_t s, vm_map_offset_t e, __unused int options)
+{
+    pmap_remove(map, s, e);
+}
+
+void pmap_protect_options(pmap_t map, vm_map_offset_t s, vm_map_offset_t e, vm_prot_t prot,
+                          __unused unsigned int options, __unused void *arg)
+{
+    pmap_protect(map, s, e, prot);
+}
+
+void pmap_page_protect_options(ppnum_t pn, vm_prot_t prot, __unused unsigned int options,
+                               __unused void *arg)
+{
+    pmap_page_protect(pn, prot);
+}
+
+void pmap_clear_refmod_options(ppnum_t pn, unsigned int mask, __unused unsigned int options,
+                               __unused void *arg)
+{
+    pmap_clear_refmod(pn, mask);
+}
+
+kern_return_t pmap_unnest_options(pmap_t grand, addr64_t vaddr, uint64_t size,
+                                  __unused unsigned int options)
+{
+    return pmap_unnest(grand, vaddr, size);
+}
+
+void pmap_flush_context_init(pmap_flush_context *pfc)
+{
+    pfc->pfc_cpus = 0;
+    pfc->pfc_invalid_global = 0;
+}
+
+void pmap_flush(__unused pmap_flush_context *pfc)
+{
+    /* Nothing deferred: every *_options call above already flushed. */
+}
+
+/*
+ * Per-page lock used by vm_fault to serialize the pmapped/xpmapped bits.
+ * Same protocol as this pmap's PV-head lock (see LOCK_PVH above).
+ */
+void pmap_lock_phys_page(ppnum_t pn)
+{
+    LOCK_PVH(pn);
+}
+
+void pmap_unlock_phys_page(ppnum_t pn)
+{
+    UNLOCK_PVH(pn);
+}
+
+/* TRUE if any page in [first, last] is managed (see pmap_valid_page). */
+boolean_t pmap_has_managed_page(ppnum_t first, ppnum_t last)
+{
+    ppnum_t lo = (ppnum_t) atop(avail_start);
+    ppnum_t hi = (ppnum_t) atop(avail_end);
+    ppnum_t pn;
+
+    assert(first <= last);
+    if (first > lo)
+        lo = first;
+    if (last < hi)
+        hi = last;
+    /* Managed pages are contiguous, so at most the edge pages can fail. */
+    for (pn = lo; pn <= hi; pn++) {
+        if (pmap_valid_page(pn))
+            return TRUE;
+        if (pn == hi)
+            break;
+    }
+    return FALSE;
+}
+
+/* Bytes of [s, e) that are currently mapped; no compressor accounting. */
+mach_vm_size_t pmap_query_resident(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
+                                   mach_vm_size_t *compressed_bytes_p)
+{
+    mach_vm_size_t resident = 0;
+    vm_map_offset_t va;
+
+    if (compressed_bytes_p)
+        *compressed_bytes_p = 0;
+    if (pmap == PMAP_NULL || s >= e)
+        return 0;
+
+    for (va = s & ~((vm_map_offset_t) PAGE_MASK); va < e; va += PAGE_SIZE) {
+        if (pmap_find_phys(pmap, va))
+            resident += PAGE_SIZE;
+        if (va + PAGE_SIZE < va)	/* top of a 32-bit address space */
+            break;
+    }
+    return resident;
+}
+
+#if MACH_ASSERT
+void pmap_set_process(__unused pmap_t pmap, __unused int pid, __unused char *procname)
+{
+    /* Only used for pmap ledger debugging, which this port does not do. */
+}
+#endif /* MACH_ASSERT */
