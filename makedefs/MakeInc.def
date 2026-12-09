@@ -266,6 +266,24 @@ SFLAGS 	= $(SFLAGS_GEN) \
 LD	= $(KC++) -nostdlib
 
 #
+# ARM: the kernel link flags are clang-driver flags (-arch, -Wl,...), and
+# only Apple's ld64 can link armv7 Mach-O: ld64.lld has no support for the
+# scattered and section-relative relocations armv7 objects use, ignores
+# -image_base/-static/-alias_list, and dropped 32-bit ARM after LLVM 15.
+# So an LD=...ld64.lld given on the command line is replaced with the
+# clang driver, which runs the system ld.  KERNEL_LD=/path/to/ld64 picks
+# a different ld64 (for example one built from cctools-port).
+#
+ifeq ($(CURRENT_ARCH_CONFIG),ARM)
+ifneq ($(findstring lld,$(notdir $(firstword $(LD)))),)
+override LD = $(KC++) -nostdlib
+endif
+ifneq ($(KERNEL_LD),)
+override LD += --ld-path=$(KERNEL_LD)
+endif
+endif
+
+#
 # Default LDFLAGS
 #
 # Availability of DWARF allows DTrace CTF (compressed type format) to be constructed.
@@ -427,6 +445,11 @@ LTO_ENABLED_DEBUG = 0
 
 ifneq ($(BUILD_LTO),)
 USE_LTO = $(BUILD_LTO)
+else ifeq ($(CURRENT_ARCH_CONFIG),ARM)
+# ARM compiles at -O0, which marks every function optnone, so LTO gains
+# nothing; and the Apple ld64 that links armv7 would read clang's bitcode
+# with its own, possibly older, libLTO.  Pass BUILD_LTO=1 to force it on.
+USE_LTO = 0
 else
 USE_LTO = $(LTO_ENABLED_$(CURRENT_KERNEL_CONFIG))
 endif
