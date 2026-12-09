@@ -44,7 +44,6 @@
 ######################################################################
 #
 machine         "arm"                                           # <arm>
-cpu             "arm"                                           # <arm>
 makeoptions     OSFMK_MACHINE = "arm"                           # <mach>
 options         NO_NESTED_PMAP                                  # <no_nested_pmap>
 options         CONFIG_NO_NESTED_PMAP                           # <no_nested_pmap>

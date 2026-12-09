@@ -2,14 +2,14 @@
 # Power Domains
 iokit/Kernel/IOPMrootDomain.cpp                       optional iokitcpp
 
-# ARM Platform Expert
-#
-# The XNU-2050 port built these from
-# iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/ (AppleARMCPU, AppleARMIO,
-# AppleARMPE, AppleS5L8930XIO, AppleARMSoftIICController, AppleARMNMI,
-# AppleARMCHRPNVRAM).  Those sources are not in this tree yet; re-add the
-# entries once they are ported.  Nothing links against them by symbol, but
-# without a platform expert IOKit has nothing to match at boot.
+# ARM Platform Expert (ported from the XNU-2050 port)
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMCPU.cpp       optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMIO.cpp        optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMPE.cpp        optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleS5L8930XIO.cpp    optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMSoftIICController.cpp	optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMNMI.cpp        optional iokitcpp
+iokit/Drivers/KernelBuiltIn/ARM/AppleARMPlatform/AppleARMCHRPNVRAM.cpp  optional iokitcpp
 
 # libIOKit
 iokit/Kernel/IOSyncer.cpp                             optional iokitcpp

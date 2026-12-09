@@ -1,9 +1,7 @@
 ######################################################################
-#BEGIN	Machine dependent Makefile fragment for i386
+#BEGIN	Machine dependent Makefile fragment for arm
 ######################################################################
 
-OSAtomic.o_SFLAGS_ADD += -no-integrated-as
-
 ######################################################################
-#END	Machine dependent Makefile fragment for i386
+#END	Machine dependent Makefile fragment for arm
 ######################################################################

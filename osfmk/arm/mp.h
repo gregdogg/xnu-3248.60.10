@@ -70,7 +70,7 @@
 #include <mach/kern_return.h>
 #include <mach/arm/thread_status.h>
 #include <mach/vm_types.h>
-#include <kern/lock.h>
+#include <kern/simple_lock.h>	/* decl_simple_lock_data, usimple_lock_t (as i386/mp.h) */
 
 extern unsigned int real_ncpus; /* real number of cpus */
 extern unsigned int max_ncpus;  /* max number of cpus */

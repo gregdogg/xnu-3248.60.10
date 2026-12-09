@@ -309,6 +309,21 @@ kern_return_t ml_processor_register(cpu_id_t cpu_id,
                                     processor_t * processor_out,
                                     ipi_handler_t * ipi_handler)
 {
+    cpu_data_t *cdp = cpu_datap(master_cpu);
+
+    /*
+     * Single-CPU port: only the boot processor can be registered.  Record
+     * the platform's IOCPU so cpu_machine_init() can call back into it via
+     * PE_cpu_machine_init(), and hand back the boot processor_t.  There are
+     * no inter-processor interrupts, so there is no IPI handler.
+     */
+    if (cpu_id == NULL || cdp->cpu_id != NULL)
+        return KERN_FAILURE;
+
+    cdp->cpu_id = cpu_id;
+    *processor_out = cdp->cpu_processor;
+    *ipi_handler = NULL;
+
     return KERN_SUCCESS;
 }
 
