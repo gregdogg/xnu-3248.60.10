@@ -4134,7 +4134,7 @@ uint32_t vm_pageout_considered_page_last = 0;
  * called once per-second via "compute_averages"
  */
 void
-compute_pageout_gc_throttle()
+compute_pageout_gc_throttle(__unused void *arg)
 {
 	if (vm_pageout_considered_page != vm_pageout_considered_page_last) {
 
@@ -9077,8 +9077,17 @@ vm_paging_map_object(
 				     PAGE_SHIFT);
 		*need_unmap = FALSE;
 		return KERN_SUCCESS;
+#elif defined(__arm__)
+		/*
+		 * Managed RAM is linearly mapped at gVirtBase on this port
+		 * (pmap_zero_page/pmap_copy_page rely on the same mapping).
+		 */
+		*address = (vm_map_offset_t)
+			phys_to_virt((pmap_paddr_t)page->phys_page << PAGE_SHIFT);
+		*need_unmap = FALSE;
+		return KERN_SUCCESS;
 #else
-#warn "vm_paging_map_object: no 1-to-1 kernel mapping of physical memory..."
+#warning "vm_paging_map_object: no 1-to-1 kernel mapping of physical memory..."
 #endif
 
 		assert(page->busy);

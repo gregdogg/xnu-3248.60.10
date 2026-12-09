@@ -88,13 +88,16 @@
 
 #include <mach/branch_predicates.h>
 #include <sys/syscall.h>
-#include <arm/proc_reg.h>
 
 /* dynamically generated at build time based on syscalls.master */
 extern const char *syscallnames[];
 
 extern void *find_user_regs(thread_t);
 
+/* CPSR bits (osfmk/arm/proc_reg.h is not exported to bsd). */
+#ifndef PSR_C_bit
+#define PSR_C_bit       (1 << 29)       /* carry: set on syscall error */
+#endif
 #ifndef PSR_T_bit
 #define PSR_T_bit       (1 << 5)        /* Thumb state */
 #endif
