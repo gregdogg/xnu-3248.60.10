@@ -105,9 +105,7 @@ typedef u_int64_t		user64_ulong_t;
 typedef int64_t			user64_time_t;
 #endif
  
-#ifndef __offsetof
-#define __offsetof(type, field) ((size_t)(&((type *)0)->field))
-#endif
+/* __offsetof is provided by <sys/_types.h> (as on i386). */
 
 #if __LP64__
 typedef int64_t			register_t;

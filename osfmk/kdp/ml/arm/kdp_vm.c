@@ -59,7 +59,7 @@ static const arm_state_hdr_t thread_flavor_array[] = {
  *   that the frame and return address belong to kern_collectth_state().
  * - Blocked thread with a kernel stack: Switch_context (cswitch.s) saved
  *   r4-r12, sp and lr with "stmia {r4-lr}" at machine.iss + 16, i.e. into
- *   iss->__r[4..12], iss->__sp, iss->__lr.  Execution resumes at lr.
+ *   iss->r[4..12], iss->sp, iss->lr.  Execution resumes at lr.
  *   r0-r3 are caller-saved and not preserved by the switch.
  * - Threads blocked with a continuation have no kernel stack and no
  *   meaningful register state; they are left zeroed.
@@ -73,11 +73,11 @@ kdp_arm_collect_kernel_regs(thread_t thread, arm_thread_state_t *ts)
         __asm__ volatile ("mov %0, sp" : "=r" (sp));
         __asm__ volatile ("mrs %0, cpsr" : "=r" (cpsr));
 
-        ts->__r[7] = (uint32_t)(uintptr_t)__builtin_frame_address(0);  /* Darwin ARM frame pointer */
-        ts->__sp   = sp;
-        ts->__lr   = (uint32_t)(uintptr_t)__builtin_return_address(0);
-        ts->__pc   = (uint32_t)(uintptr_t)&kern_collectth_state;
-        ts->__cpsr = cpsr;
+        ts->r[7] = (uint32_t)(uintptr_t)__builtin_frame_address(0);  /* Darwin ARM frame pointer */
+        ts->sp   = sp;
+        ts->lr   = (uint32_t)(uintptr_t)__builtin_return_address(0);
+        ts->pc   = (uint32_t)(uintptr_t)&kern_collectth_state;
+        ts->cpsr = cpsr;
         return;
     }
 
@@ -86,11 +86,11 @@ kdp_arm_collect_kernel_regs(thread_t thread, arm_thread_state_t *ts)
         unsigned int r;
 
         for (r = 4; r <= 12; r++)
-            ts->__r[r] = ss->__r[r];
-        ts->__sp   = ss->__sp;
-        ts->__lr   = ss->__lr;
-        ts->__pc   = ss->__lr;
-        ts->__cpsr = KDP_ARM_KERNEL_CPSR;
+            ts->r[r] = ss->r[r];
+        ts->sp   = ss->sp;
+        ts->lr   = ss->lr;
+        ts->pc   = ss->lr;
+        ts->cpsr = KDP_ARM_KERNEL_CPSR;
     }
 }
 
