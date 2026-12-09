@@ -42,6 +42,11 @@
 #include <kern/debug.h>
 #include "boot_images.h"
 
+/* osfmk/console/serial_general.c (serial_protos.h is not exported) */
+extern boolean_t console_is_serial(void);
+/* osfmk/arm/model_dep.c */
+extern void panic_ui_initialize(const unsigned char *system_clut);
+
 /* private globals */
 PE_state_t PE_state;
 

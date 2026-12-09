@@ -353,6 +353,33 @@ out:
     panic_display_system_configuration();
 }
 
+/*
+ * Panic UI.
+ *
+ * XNU-2050 drew a graphical panic dialog (osfmk/console/panic_dialog.c);
+ * XNU-3248 removed it.  While debug_mode is set, vcputc() renders console
+ * output directly onto the framebuffer even in graphics mode, so the panic
+ * string and backtrace printed by Debugger() are already on screen.
+ * Switching the console to text mode here would redraw it and erase them,
+ * so the dialog is intentionally a no-op.  panic_ui_initialize() keeps the
+ * XNU-2050 interface used by pexpert and records the CLUT for future use.
+ */
+static const unsigned char *panic_ui_clut;
+
+void panic_ui_initialize(const unsigned char *system_clut);
+
+void
+panic_ui_initialize(const unsigned char *system_clut)
+{
+    panic_ui_clut = system_clut;
+}
+
+void
+draw_panic_dialog(void)
+{
+    (void)panic_ui_clut;
+}
+
 
 void
 DebuggerWithContext(

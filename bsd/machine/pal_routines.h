@@ -31,12 +31,7 @@
 #if defined (__i386__) || defined(__x86_64__)
 #include "i386/pal_routines.h"
 #elif defined (__arm__)
-static inline void
-pal_get_resource_property(const char **property_name, int *property_value)
-{
-    if (property_name) *property_name = (const char *)0;
-    if (property_value) *property_value = 0;
-}
+#include "arm/pal_routines.h"
 #else
 #error architecture not supported
 #endif

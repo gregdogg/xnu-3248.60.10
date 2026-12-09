@@ -93,6 +93,8 @@ typedef int32_t			user32_ssize_t;
 typedef int32_t			user32_long_t;
 typedef u_int32_t		user32_ulong_t;
 typedef int32_t			user32_time_t;
+/* Darwin armv7 userspace aligns 64-bit integers to 4 bytes (as on i386). */
+typedef int64_t			user32_off_t __attribute__((aligned(4)));
 typedef int64_t			user64_off_t;
 
 typedef u_int64_t		user64_addr_t;	

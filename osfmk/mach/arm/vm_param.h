@@ -16,7 +16,7 @@
 
 #define KB (1024ULL)
 #define MB (1024 * KB)
-#define GB (1024 * GB)
+#define GB (1024 * MB)
 
 #define ARM_PGBYTES	4096	/* bytes per ARM small page */
 #define ARM_PGSHIFT	12	/* number of bits to shift for pages */
@@ -44,6 +44,24 @@
 #define	machine_ptob(x)	((x) << 14)
 
 #endif
+
+/*
+ * XNU-3248 bounds for variable page sizes.  This configuration uses a
+ * single page size, so the minimum and maximum both equal PAGE_*.
+ */
+#define PAGE_MAX_SHIFT		PAGE_SHIFT
+#define PAGE_MAX_SIZE		PAGE_SIZE
+#define PAGE_MAX_MASK		PAGE_MASK
+
+#define PAGE_MIN_SHIFT		PAGE_SHIFT
+#define PAGE_MIN_SIZE		PAGE_SIZE
+#define PAGE_MIN_MASK		PAGE_MASK
+
+#ifdef KERNEL_PRIVATE
+/* Kernel page size is always 4K on 32-bit ARM. */
+#define TEST_PAGE_SIZE_16K	FALSE
+#define TEST_PAGE_SIZE_4K	TRUE
+#endif /* KERNEL_PRIVATE */
 
 #define KERNEL_STACK_SIZE	(4*ARM_PGBYTES)
 #define INTSTACK_SIZE		(4*ARM_PGBYTES)
