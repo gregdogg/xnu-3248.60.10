@@ -73,6 +73,7 @@ EXPORT_MI_LIST = \
 	kernel_mach_header.h   \
 	kxld.h                 \
 	kxld_types.h           \
+	section_keywords.h     \
 	stack_protector.h
 
 

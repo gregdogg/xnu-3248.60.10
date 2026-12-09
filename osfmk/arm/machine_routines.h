@@ -94,6 +94,8 @@ vm_offset_t ml_static_malloc(vm_size_t size);
 /* virtual to physical on wired pages */
 vm_offset_t ml_vtophys(vm_offset_t vaddr);
 
+boolean_t ml_validate_nofault(vm_offset_t virtsrc, vm_size_t size);
+
 vm_size_t ml_nofault_copy(vm_offset_t virtsrc, vm_offset_t virtdst,
                           vm_size_t size);
 

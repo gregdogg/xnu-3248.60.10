@@ -830,8 +830,8 @@ OSKext::removeKextBootstrap(void)
         OSRuntimeUnloadCPPForSegment(seg_to_remove);
     }
 
-#if   __i386__ || __x86_64__
-   /* On x86, use the mapping data from the segment load command to
+#if   __i386__ || __x86_64__ || __arm__
+   /* On x86 (and ARM), use the mapping data from the segment load command to
     * unload KLD directly.
     * This may invalidate any assumptions about  "avail_start"
     * defining the lower bound for valid physical addresses.
@@ -5560,7 +5560,53 @@ OSKext::unregisterWithDTrace(void)
 * called only by loadExecutable()
 *********************************************************************/
 #if !VM_MAPPED_KEXTS
+#if defined(__arm__)
+/*
+ * Prelinked kexts live in the kernel's static __PRELINK_TEXT region, which
+ * has no VM object behind it: vm_map_wire() there would fault zero-filled
+ * pages over the kext's code, and there is no ml_static_protect() on this
+ * port.  Leave those ranges as mapped at boot.  Kexts loaded later come
+ * from kext_alloc() and get real VM entries, so they use the VM calls.
+ */
+static bool
+OSKext_range_is_prelinked(vm_map_offset_t start, vm_map_offset_t end)
+{
+    kernel_segment_command_t * prelink = getsegbyname(kPrelinkTextSegment);
+
+    return prelink && prelink->vmsize &&
+        start >= prelink->vmaddr && end <= prelink->vmaddr + prelink->vmsize;
+}
+
+static inline kern_return_t
+OSKext_protect(
+    vm_map_t   map,
+    vm_map_offset_t    start,
+    vm_map_offset_t    end,
+    vm_prot_t  new_prot,
+    boolean_t  set_max)
+{
+    if (start >= end || OSKext_range_is_prelinked(start, end)) {
+        return KERN_SUCCESS;
+    }
+    return vm_map_protect(map, start, end, new_prot, set_max);
+}
+
+static inline kern_return_t
+OSKext_wire(
+    vm_map_t   map,
+    vm_map_offset_t    start,
+    vm_map_offset_t    end,
+    vm_prot_t  access_type,
+    boolean_t       user_wire)
+{
+    if (start >= end || OSKext_range_is_prelinked(start, end)) {
+        return KERN_SUCCESS;    /* static memory is never paged out */
+    }
+    return vm_map_wire(map, start, end, access_type | VM_PROT_MEMORY_TAG_MAKE(VM_KERN_MEMORY_KEXT), user_wire);
+}
+#else
 #error Unrecognized architecture 
+#endif
 #else
 static inline kern_return_t
 OSKext_protect(

@@ -28,7 +28,12 @@
  */
 
 #ifndef MACHINE_TASK
+/*
+ * task_debug is referenced by machine-independent task.c; ARM keeps no
+ * per-task debug state, so it is always NULL here.
+ */
 #define MACHINE_TASK \
+	void*		task_debug; \
 	uint64_t	uexc_range_start; \
 	uint64_t	uexc_range_size; \
 	uint64_t	uexc_handler;
