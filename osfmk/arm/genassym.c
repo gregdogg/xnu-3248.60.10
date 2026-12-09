@@ -104,13 +104,17 @@
 #undef	offsetof
 #define offsetof(TYPE, MEMBER) ((size_t) &((TYPE)0)->MEMBER)
 
-#if  0
+/*
+ * Emit each value in the form the XNU-3248 assym.s rule in
+ * osfmk/conf/Makefile.template extracts:
+ *	DEFINITION__define__SYM:  .ascii "$<value>"
+ * %c0 prints the bare number (ARM's %0 would print "#<value>").  The
+ * leading '$' keeps the string at least two characters long, so clang
+ * cannot turn a one-digit value into a ".byte" that the sed rule misses,
+ * and the rule strips it, giving "#define SYM <value>".
+ */
 #define DECLARE(SYM,VAL) \
-	__asm("#DEFINITION#\t.set\t" SYM ",\t%0" : : "n" ((u_int)(VAL)))
-#else
-#define DECLARE(SYM,VAL) \
-	__asm("#DEFINITION##define " SYM "\t%0" : : "n" ((u_int)(VAL)))
-#endif
+	__asm("DEFINITION__define__" SYM ":\t .ascii \"$%c0\"" : : "n" ((u_int)(VAL)))
 
 int main(int argc, char **argv);
 
@@ -129,7 +133,6 @@ int main(int argc, char **argv)
     DECLARE("MUTEX_STATE", offsetof(lck_mtx_t *, lck_mtx_state));
 
     DECLARE("MUTEX_IND", LCK_MTX_TAG_INDIRECT);
-    DECLARE("MUTEX_PTR", offsetof(lck_mtx_t *, lck_mtx_ptr));
     DECLARE("MUTEX_ASSERT_OWNED", LCK_MTX_ASSERT_OWNED);
     DECLARE("MUTEX_ASSERT_NOTOWNED", LCK_MTX_ASSERT_NOTOWNED);
     DECLARE("GRP_MTX_STAT_UTIL",

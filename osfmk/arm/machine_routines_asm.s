@@ -116,8 +116,8 @@ EnterARM(ml_set_interrupts_enabled)
 
 astloop:
     LoadThreadRegister(r12)
-    ldr     r1, [r12, MACHINE_THREAD_CPU_DATA]
-    ldr     r0, [r1, CPU_PENDING_AST]
+    ldr     r1, [r12, #MACHINE_THREAD_CPU_DATA]
+    ldr     r0, [r1, #CPU_PENDING_AST]
 
     stmfd   sp!,{r0,r2,r7,lr}
     bl      _get_preemption_level
@@ -181,7 +181,7 @@ EnterARM(disable_preemption)
  */
 EnterARM(get_preemption_level)
     LoadThreadRegister(r12)
-    ldr     r0, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    ldr     r0, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
     bx      lr
 
 /**
@@ -194,9 +194,9 @@ EnterARM(_enable_preemption)
 EnterARM(enable_preemption)
     /* Get thread ID */
     LoadThreadRegister(r12)
-    ldr     r2, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    ldr     r2, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
     subs    r2, r2, #1
-    strne   r2, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    strne   r2, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
     bxne    lr
 
     /* Preempt. */
@@ -205,13 +205,13 @@ EnterARM(enable_preemption)
     /* Check for interrupts */
     mrs     r3, cpsr
     tst     r3, #0x80
-    strne   r2, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    strne   r2, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
     bxne    lr
 
     /* Get CPU data and add an AST. */
-    ldr     r1, [r12, MACHINE_THREAD_CPU_DATA]
-    ldr     r0, [r1, CPU_PENDING_AST]
-    str     r2, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    ldr     r1, [r12, #MACHINE_THREAD_CPU_DATA]
+    ldr     r0, [r1, #CPU_PENDING_AST]
+    str     r2, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
 
     ands    r1, r0, #4
     bne     __preempt

@@ -64,16 +64,16 @@ EnterARM(copyinmsg)
     mov     r3, #0
     LoadThreadRegister(r10)
     adr     r12, .Lcopyin_fault
-    str     r12, [r10, TH_RECOVER]
+    str     r12, [r10, #TH_RECOVER]
     bl      .Lcopyin_guts
     mov     r11, #0
-    str     r11, [r10, TH_RECOVER]
+    str     r11, [r10, #TH_RECOVER]
     mov     r0, #0
     ldmfd   sp!,{r10,r11,pc}
 
 .Lcopyin_fault:
     mov     r11, #0
-    str     r11, [r10, TH_RECOVER]
+    str     r11, [r10, #TH_RECOVER]
 	mov	r0, #0xE    /* EFAULT */
 	cmp	r3, #0x00
 	ldmgtfd	sp!, {r4-r7}		/* r3 > 0 Restore r4-r7 */
@@ -483,17 +483,17 @@ EnterARM(copyoutmsg)
     LoadThreadRegister(r10)
     mov     r3, #0
     adr     r12, .Lcopyout_fault
-    ldr     r11, [r10, TH_RECOVER]
-    str     r12, [r10, TH_RECOVER]
+    ldr     r11, [r10, #TH_RECOVER]
+    str     r12, [r10, #TH_RECOVER]
     bl  .Lcopyout_guts
     mov     r11, #0
-    str     r11, [r10, TH_RECOVER]
+    str     r11, [r10, #TH_RECOVER]
     mov r0, #0
     ldmfd   sp!,{r10,r11,pc}
 
 .Lcopyout_fault:
     mov     r11, #0
-    str     r11, [r10, TH_RECOVER]
+    str     r11, [r10, #TH_RECOVER]
 	mov r0, #0x0e
 	cmp	r3, #0x00
 	ldmgtfd	sp!, {r4-r7}		/* r3 > 0 Restore r4-r7 */
@@ -947,7 +947,7 @@ EnterARM(copyinstr)
    LoadThreadRegister(r4)
 
 	adr	r5, .Lcopystrfault
-	str	r5, [r4, TH_RECOVER]
+	str	r5, [r4, #TH_RECOVER]
 
 1:	ldrbt	r5, [r0], #0x0001
 	add	r6, r6, #0x00000001
@@ -957,7 +957,7 @@ EnterARM(copyinstr)
 	bne	1b
 
 	mov	r0, #0x00000000
-	str	r0, [r4, TH_RECOVER]
+	str	r0, [r4, #TH_RECOVER]
 
 	teq	r5, #0x00000000
 	moveq	r0, #0x00000000
@@ -988,7 +988,7 @@ EnterARM(copyoutstr)
     LoadThreadRegister(r4)
 
 	adr	r5, .Lcopystrfault
-	str	r5, [r4, TH_RECOVER]
+	str	r5, [r4, #TH_RECOVER]
 
 1:	ldrb	r5, [r0], #0x0001
 	add	r6, r6, #0x00000001
@@ -998,7 +998,7 @@ EnterARM(copyoutstr)
 	bne	1b
 
 	mov	r0, #0x00000000
-	str	r0, [r4, TH_RECOVER]
+	str	r0, [r4, #TH_RECOVER]
 
 	teq	r5, #0x00000000
 	moveq	r0, #0x00000000
@@ -1013,7 +1013,7 @@ EnterARM(copyoutstr)
 /* A fault occurred during the copy */
 .Lcopystrfault:
 	mov	r1, #0x00000000
-	str	r1, [r4, TH_RECOVER]
+	str	r1, [r4, #TH_RECOVER]
 	RESTORE_REGS
     bx      lr
 
@@ -1058,8 +1058,8 @@ EnterARM(copyinframe)
 	stmfd	sp!,{r4}
 	adr 	r3, _copyinframe_error
 	LoadThreadRegister(r12)
-	ldr 	r4, [r12, TH_RECOVER]
-	str 	r3, [r12, TH_RECOVER]
+	ldr 	r4, [r12, #TH_RECOVER]
+	str 	r3, [r12, #TH_RECOVER]
 	ldmia	r0, {r2,r3}
 	stmia 	r1, {r2,r3}
 _copyinframe_success:

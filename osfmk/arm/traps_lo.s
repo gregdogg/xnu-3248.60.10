@@ -65,7 +65,7 @@ undef_from_user:
 
     /* Usermode undefined, maybe it's a VFP instruction, HUH?! */
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_USS]
+    ldr     sp, [sp, #TH_PCB_USS]
     stmea   sp, {r0-lr}^
 
     str     lr, [sp, #0x3C]
@@ -76,7 +76,7 @@ undef_from_user:
     /* Change to supervisor */
     cpsid   i, #0x13
     LoadThreadRegister(r1)
-    ldr     sp, [r1, TH_PCB_ISS]
+    ldr     sp, [r1, #TH_PCB_ISS]
     blx     _sleh_undef
     b       _thread_exception_return
 
@@ -118,7 +118,7 @@ EnterARM(fleh_swi)
 
     /* Save current registers and spsr */
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_USS]
+    ldr     sp, [sp, #TH_PCB_USS]
     stmea   sp, {r0-lr}^
 
     str     lr, [sp, #0x3C]
@@ -128,7 +128,7 @@ EnterARM(fleh_swi)
     mov     r8, sp
 
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_ISS]
+    ldr     sp, [sp, #TH_PCB_ISS]
 
     mov     r11, r12
     cpsie   i
@@ -221,7 +221,7 @@ thread_get_cthread_trap:
     /* Get the current cthread value and return to user. */
     blx     _thread_get_cthread_self
     LoadThreadRegister(r1)
-    ldr     r1, [r1, TH_PCB_USS]
+    ldr     r1, [r1, #TH_PCB_USS]
     str     r0, [r1]
     bl      _thread_exception_return
     mov     r0, #0x83
@@ -246,7 +246,7 @@ EnterARM(fleh_prefabt)
 prefetch_abort_in_user:
     /* Oh well, not now. */
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_USS]
+    ldr     sp, [sp, #TH_PCB_USS]
     stmea   sp, {r0-lr}^
 
     /* Save lr */
@@ -270,7 +270,7 @@ prefetch_abort_in_user:
     mov     r0, sp
 
     LoadThreadRegister(r1)
-    ldr     sp, [r1, TH_PCB_ISS]
+    ldr     sp, [r1, #TH_PCB_ISS]
 
     mov     r1, #3      /* Prefetch Abort */
     blx     _sleh_abort
@@ -333,7 +333,7 @@ EnterARM(fleh_dataabt)
 data_abort_crash_in_usermode:
     /* Oh well, not now. */
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_USS]
+    ldr     sp, [sp, #TH_PCB_USS]
     stmea   sp, {r0-lr}^
 
     /* Save lr */
@@ -357,7 +357,7 @@ data_abort_crash_in_usermode:
     cpsid   i, #0x13
 
     LoadThreadRegister(r1)
-    ldr     sp, [r1, TH_PCB_ISS]
+    ldr     sp, [r1, #TH_PCB_ISS]
 
     mov     r1, #4      /* Data Abort */
     blx     _sleh_abort
@@ -428,7 +428,7 @@ EnterARM(fleh_irq)
 
 irqhandler_from_user:
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_USS]
+    ldr     sp, [sp, #TH_PCB_USS]
     stmea   sp, {r0-lr}^
     str     lr, [sp, #0x3C]
     mrs     r0, spsr
@@ -484,7 +484,7 @@ irq_restore_kernel:
 
     /* Threads. */
     LoadThreadRegister(r12)
-    ldr     r0, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    ldr     r0, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
 
     /* Preempt thread if necessary */
     bne     restore_kernel_context
@@ -527,7 +527,7 @@ irq_preempt:
 irq_restore_user:
     cpsid   i, #0x13
     LoadThreadRegister(sp)
-    ldr     sp, [sp, TH_PCB_ISS]
+    ldr     sp, [sp, #TH_PCB_ISS]
     b       _thread_exception_return
 
 return_to_kernel:
@@ -543,7 +543,7 @@ return_to_kernel:
 
     /* Check preemption count */
     LoadThreadRegister(r12)
-    ldr     r0, [r12, MACHINE_THREAD_PREEMPT_COUNT]
+    ldr     r0, [r12, #MACHINE_THREAD_PREEMPT_COUNT]
     cmp     r0, #0
     bne     restart_kernel_execution
 

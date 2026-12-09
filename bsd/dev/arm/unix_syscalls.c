@@ -106,7 +106,7 @@ extern void *find_user_regs(thread_t);
  * 32-bit ARM syscall ABI (as used by the iOS armv7 Libsyscall stubs):
  *   r12        syscall number (0 = indirect: number in r0, args from r1)
  *   r0-r6      first seven 32-bit argument words
- *   [sp+28...] any further words
+ *   [sp+0...]  any further words (no shadow space is reserved for r0-r6)
  * Arguments are a flat sequence of 32-bit words; a 64-bit argument takes
  * two consecutive words.  syscall_arg_t is 32 bits on this port, so the
  * sysproto.h argument structures have exactly that layout and the words
@@ -156,7 +156,7 @@ arm_get_syscall_args(struct uthread *uthread, arm_saved_state_t *state,
 
     /* Spillover: register words first, the rest from the user stack. */
     memcpy(uthread->uu_arg, &state->r[flavor], regbytes);
-    if (copyin((user_addr_t)(state->sp + ARM_SYSCALL_REG_ARGS * sizeof(uint32_t)),
+    if (copyin((user_addr_t)state->sp,
                (char *)uthread->uu_arg + regbytes, nbytes - regbytes) != 0)
         return EFAULT;
     return 0;

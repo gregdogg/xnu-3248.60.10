@@ -43,7 +43,7 @@
 EnterARM(Call_continuation)
     /* Set the new stack pointer. */
     LoadThreadRegister(r12)
-    ldr     sp, [r12, TH_PCB_ISS]
+    ldr     sp, [r12, #TH_PCB_ISS]
 
     /* Zero out frame pointer */
     mov     r7, #0
@@ -70,10 +70,10 @@ EnterARM(Call_continuation)
 EnterARM(Switch_context)
     /* Switch context to the new thread and save the continuation. */
     teq     r1, #0
-    strne   r1, [r0, TH_CONTINUATION]
+    strne   r1, [r0, #TH_CONTINUATION]
 
     /* Only store registers if there is a continuation */
-    ldreq   r3, [r0, TH_PCB_ISS]
+    ldreq   r3, [r0, #TH_PCB_ISS]
     addeq   r3, r3, #16
     stmiaeq r3!, {r4-lr}
 
@@ -84,11 +84,11 @@ EnterARM(Switch_context)
     /* Set old/new threads */
     mcr     p15, 0, r2, c13, c0, 4
 
-    ldr     r3, [r2, MACHINE_THREAD_CTHREAD_SELF]
+    ldr     r3, [r2, #MACHINE_THREAD_CTHREAD_SELF]
     mcr     p15, 0, r3, c13, c0, 3
 
     /* Load registers and go. */
-    ldr     r3, [r2, TH_PCB_ISS]
+    ldr     r3, [r2, #TH_PCB_ISS]
     add     r3, r3, #16
     ldmia   r3!, {r4-lr}
 
@@ -115,11 +115,11 @@ EnterARM(machine_load_context)
     mcr     p15, 0, r0, c13, c0, 4
 
     /* Set cthread value */
-    ldr     r1, [r0, MACHINE_THREAD_CTHREAD_SELF]
+    ldr     r1, [r0, #MACHINE_THREAD_CTHREAD_SELF]
     mrc     p15, 0, r2, c13, c0, 3
 
     /* Load registers and go. */
-    ldr     r3, [r0, TH_PCB_ISS]
+    ldr     r3, [r0, #TH_PCB_ISS]
     mov     r0, #0
 
     add     r3, r3, #16
@@ -132,7 +132,7 @@ EnterARM(machine_load_context)
 EnterARM(thread_syscall_return)
     cpsid   i
     LoadThreadRegister(r12)
-    ldr     r4, [r12, TH_PCB_USS]
+    ldr     r4, [r12, #TH_PCB_USS]
     str     r0, [r4]
     b       thread_return_join
 
@@ -150,8 +150,8 @@ thread_return_join:
     /* Check for pending ast */
     LoadThreadRegister(r12)
 
-    ldr     r8, [r12, MACHINE_THREAD_CPU_DATA]
-    ldr     r5, [r8, CPU_PENDING_AST]
+    ldr     r8, [r12, #MACHINE_THREAD_CPU_DATA]
+    ldr     r5, [r8, #CPU_PENDING_AST]
 
     cmp     r5, #0
     beq     return_to_user
@@ -167,7 +167,7 @@ thread_return_join:
 return_to_user:
     /* Restore registers */
     LoadThreadRegister(r12)
-    ldr     sp, [r12, TH_PCB_USS]
+    ldr     sp, [r12, #TH_PCB_USS]
     ldr     r0, [sp, #0x40]
 
     msr     spsr_cxsf, r0

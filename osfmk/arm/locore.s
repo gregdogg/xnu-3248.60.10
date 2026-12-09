@@ -110,21 +110,21 @@ mmu_reinitialize:
      * Create a dumb mapping for right now. This mapping lies
      * at the top of kernel data.
      */
-    ldr     r4, [r0, BOOT_ARGS_TOP_OF_KERNEL]
-    ldr     r10, [r0, BOOT_ARGS_VIRTBASE]
-    ldr     r11, [r0, BOOT_ARGS_PHYSBASE]
+    ldr     r4, [r0, #BOOT_ARGS_TOP_OF_KERNEL]
+    ldr     r10, [r0, #BOOT_ARGS_VIRTBASE]
+    ldr     r11, [r0, #BOOT_ARGS_PHYSBASE]
 
     /* Is it bootArgs revision 3? */
-    ldrh    r12, [r0, BOOT_ARGS_VERSION]
+    ldrh    r12, [r0, #BOOT_ARGS_VERSION]
     cmp     r12, #3
 
     /* Align the memory size to 1MB for compatibility. */
-    ldreq   r5, [r0, BOOT_ARGS_MEMSIZE]
+    ldreq   r5, [r0, #BOOT_ARGS_MEMSIZE]
     andeq   r5, r5, #0xFFF000000
-    streq   r5, [r0, BOOT_ARGS_MEMSIZE]
+    streq   r5, [r0, #BOOT_ARGS_MEMSIZE]
 
     /* Load memory size value after fixup. */
-    ldr     r12, [r0, BOOT_ARGS_MEMSIZE]
+    ldr     r12, [r0, #BOOT_ARGS_MEMSIZE]
     /* DBG bargs_loaded: rows 136..143 */
     push    {r1, r2, r3, r4, r12}
     ldr     r1, =(0x88e00000 + 136 * 2304)
@@ -346,9 +346,9 @@ mmu_initialized:
  */
 EnterARM(sleep_test)
     /* Get physical base. */
-    ldr     r8, [r1, BOOT_ARGS_PHYSBASE]
-    ldr     r9, [r1, BOOT_ARGS_VIRTBASE]
-    ldr     r4, [r1, BOOT_ARGS_TOP_OF_KERNEL]
+    ldr     r8, [r1, #BOOT_ARGS_PHYSBASE]
+    ldr     r9, [r1, #BOOT_ARGS_VIRTBASE]
+    ldr     r4, [r1, #BOOT_ARGS_TOP_OF_KERNEL]
 
     /* Set new page tables. (kernel bootstrap page table) */
     orr     r6, r4, #0x18
@@ -359,7 +359,7 @@ EnterARM(sleep_test)
     add     r4, r4, r9
 
     /* Create boot page table entry for trampoline. */
-    ldr     r10, [r1, BOOT_ARGS_MEMSIZE]
+    ldr     r10, [r1, #BOOT_ARGS_MEMSIZE]
     mov     r6, #0xE
     mov     r1, #1
     orr     r6, r6, r1, lsl#10
