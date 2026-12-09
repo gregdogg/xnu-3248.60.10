@@ -172,6 +172,29 @@ static lck_mtx_t	stackshot_subsys_mutex;
 #define STACKSHOT_SUBSYS_UNLOCK() lck_mtx_unlock(&stackshot_subsys_mutex)
 #if defined(__i386__) || defined (__x86_64__)
 #define TRAP_DEBUGGER __asm__ volatile("int3")
+#elif defined(__arm__)
+/*
+ * On x86, int3 reaches kdp_raise_exception() through kdp_i386_trap(), and
+ * kdp_raise_exception() services the pending stackshot (do_stackshot())
+ * with not_in_kdp cleared.  The 32-bit ARM port does not route a kernel
+ * BKPT there (the kernel prefetch-abort path retries the instruction), so
+ * enter kdp directly instead.  This is equivalent here: every caller has
+ * already disabled interrupts, and the port runs on a single CPU, so
+ * there are no other processors to quiesce.  A zeroed saved state is
+ * passed so kdp never sees a NULL context.
+ */
+#include <kdp/kdp.h>
+
+static void
+stackshot_trap_debugger(void)
+{
+	arm_saved_state_t state;
+
+	assert(!ml_get_interrupts_enabled());
+	bzero(&state, sizeof(state));
+	kdp_raise_exception(EXC_BREAKPOINT, 0, 0, &state);
+}
+#define TRAP_DEBUGGER stackshot_trap_debugger()
 #else
 #error No TRAP_DEBUGGER definition for this architecture
 #endif
@@ -2081,6 +2104,12 @@ machine_trace_thread_get_kva(vm_offset_t cur_target_addr, vm_map_t map, uint32_t
 
 #if __x86_64__
 		kern_virt_target_addr = (vm_offset_t) PHYSMAP_PTOV(cur_phys_addr);
+#elif defined(__arm__)
+		/* DRAM is mapped linearly at gVirtBase; anything else has no KVA. */
+		if (!isphysmem(cur_phys_addr)) {
+			return 0;
+		}
+		kern_virt_target_addr = (vm_offset_t) phystokv(cur_phys_addr);
 #else
 #error Oh come on... we should really unify the physical -> kernel virtual interface
 #endif

@@ -2709,8 +2709,9 @@ IOReturn IOMemoryDescriptor::performOperation( IOOptionBits options,
     return (remaining ? kIOReturnUnderrun : kIOReturnSuccess);
 }
 
-#if defined(__i386__) || defined(__x86_64__)
+#if defined(__i386__) || defined(__x86_64__) || defined(__arm__)
 
+/* ARM sets vm_kernel_stext/etext in osfmk/arm/arm_vm_init.c */
 #define io_kernel_static_start	vm_kernel_stext
 #define io_kernel_static_end	vm_kernel_etext
 

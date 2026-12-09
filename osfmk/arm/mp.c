@@ -34,8 +34,11 @@
 #include <mach/mach_types.h>
 #include <kern/debug.h>
 #include <kern/processor.h>
+#include <arm/mp.h>
 
 unsigned int real_ncpus = 1;
+/* Upper bound used to size per-CPU tables (e.g. early kdebug), as on x86. */
+unsigned int max_ncpus = MAX_CPUS;
 
 void init_ast_check(processor_t processor)
 {

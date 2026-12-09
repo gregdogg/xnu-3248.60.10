@@ -39,6 +39,7 @@
 #include <kern/thread.h>
 #include <kern/thread_call.h>
 #include <machine/cpu_data.h>
+#include <machine/machine_routines.h>	/* ml_get_timebase() */
 #include <machine/simple_lock.h>
 #include <vm/pmap.h>
 #include <vm/vm_page.h>

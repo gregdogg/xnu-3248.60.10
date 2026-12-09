@@ -76,7 +76,7 @@ void ml_cause_interrupt(void);
 void ml_install_interrupt_handler(void *nub, int source, void *target,
                                   IOInterruptHandler handler, void *refCon);
 
-void ml_get_timebase(unsigned long long *timestamp);
+uint64_t ml_get_timebase(void);	/* same signature as x86; used by osfmk/prng */
 void ml_init_lock_timeout(void);
 void ml_init_delay_spin_threshold(void);
 

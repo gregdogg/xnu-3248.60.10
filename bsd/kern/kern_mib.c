@@ -480,6 +480,8 @@ sysctl_mib_init(void)
 	cputhreadtype = cpu_threadtype();
 #if defined(__i386__) || defined (__x86_64__)
 	cpu64bit = (_get_cpu_capabilities() & k64Bit) == k64Bit;
+#elif defined(__arm__)
+	cpu64bit = FALSE;	/* ARMv7: no 64-bit execution state */
 #else
 #error Unsupported arch
 #endif
@@ -517,6 +519,26 @@ sysctl_mib_init(void)
 	/* hw.packages */
 	packages = roundup(ml_cpu_cache_sharing(0), cpuid_info()->thread_count)
 			/ cpuid_info()->thread_count;
+
+#elif defined(__arm__)
+	/* hw.cpufamily: keep in sync with osfmk/arm/commpage/commpage.c */
+	cpufamily = CPUFAMILY_ARM_13;
+
+	/* hw.cacheconfig / hw.cachesize: [0] is RAM, then L1, L2 */
+	cacheconfig[0] = ml_cpu_cache_sharing(0);
+	cacheconfig[1] = ml_cpu_cache_sharing(1);
+	cacheconfig[2] = ml_cpu_cache_sharing(2);
+	cacheconfig[3] = 0;
+	cacheconfig[4] = 0;
+
+	cachesize[0] = ml_cpu_cache_size(0);
+	cachesize[1] = ml_cpu_cache_size(1);
+	cachesize[2] = ml_cpu_cache_size(2);
+	cachesize[3] = 0;
+	cachesize[4] = 0;
+
+	/* hw.packages: single SoC package */
+	packages = 1;
 
 #else
 #error unknown architecture

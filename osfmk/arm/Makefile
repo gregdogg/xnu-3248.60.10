@@ -8,6 +8,7 @@ include $(MakeInc_cmd)
 include $(MakeInc_def)
 
 EXPORT_ONLY_FILES = 	\
+		    atomic.h smp.h \
 		    machine_routines.h \
 		    locks.h lock.h cpu_number.h \
 		cpu_capabilities.h mp.h io_map_entries.h \

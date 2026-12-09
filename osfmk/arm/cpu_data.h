@@ -69,6 +69,8 @@ typedef struct rtclock_timer {
     boolean_t has_expired;
 } rtclock_timer_t;
 
+struct prngContext;
+
 typedef uint16_t    asid_t;
 typedef uint8_t     asid_ref_t;
 
@@ -132,6 +134,9 @@ typedef struct cpu_data {
     void* nub;
     void* target;
     void* refCon;
+
+    /* Last so the genassym offsets used by assembly are unchanged. */
+    struct prngContext *cpu_prng;   /* PRNG's context (osfmk/prng) */
 } cpu_data_t;
 
 extern cpu_data_t *cpu_data_ptr[];

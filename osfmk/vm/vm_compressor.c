@@ -3136,7 +3136,7 @@ ReTry:
 			 */
 			dptr = (int32_t *)(uintptr_t)dst;
 			data = *(int32_t *)(&c_seg->c_store.c_buffer[cs->c_offset]);
-#if __x86_64__
+#if __x86_64__ || defined(__arm__)
 			memset_word(dptr, data, PAGE_SIZE / sizeof(int32_t));
 #else
 			{
@@ -3283,6 +3283,10 @@ vm_compressor_get(ppnum_t pn, int *slot, int flags)
 
 #if __x86_64__
 	dst = PHYSMAP_PTOV((uint64_t)pn << (uint64_t)PAGE_SHIFT);
+#elif defined(__arm__)
+	/* All managed pages are DRAM, which ARM maps linearly at gVirtBase. */
+	assert(isphysmem((vm_offset_t)pn << PAGE_SHIFT));
+	dst = (char *)phystokv((vm_offset_t)pn << PAGE_SHIFT);
 #else
 #error "unsupported architecture"
 #endif
@@ -3300,7 +3304,7 @@ vm_compressor_get(ppnum_t pn, int *slot, int flags)
 		 */
 		dptr = (int32_t *)(uintptr_t)dst;
 		data = c_segment_sv_hash_table[slot_ptr->s_cindx].he_data;
-#if __x86_64__
+#if __x86_64__ || defined(__arm__)
 		memset_word(dptr, data, PAGE_SIZE / sizeof(int32_t));
 #else
 		{
@@ -3385,6 +3389,9 @@ vm_compressor_put(ppnum_t pn, int *slot, void  **current_chead, char *scratch_bu
 
 #if __x86_64__
 	src = PHYSMAP_PTOV((uint64_t)pn << (uint64_t)PAGE_SHIFT);
+#elif defined(__arm__)
+	assert(isphysmem((vm_offset_t)pn << PAGE_SHIFT));
+	src = (char *)phystokv((vm_offset_t)pn << PAGE_SHIFT);
 #else
 #error "unsupported architecture"
 #endif

@@ -1,2 +1,4 @@
-libkern/arm/OSAtomic.s                 standard
+# OSAtomic*: XNU-3248 builds libkern/gen/OSAtomicOperations.c on every
+# architecture (clang inlines LDREX/STREX on ARMv7).  The XNU-2050
+# libkern/arm/OSAtomic.s duplicated four of its symbols, so it is not built.
 libkern/zlib/arm/adler32vec.s		optional zlib

@@ -1865,6 +1865,12 @@ vm_commpage_text_init(void)
 	commpage_text64_location = (user64_addr_t) (_COMM_PAGE64_TEXT_START + offset);
 
 	commpage_text_populate();
+#elif defined(__arm__)
+	/*
+	 * No commpage text (PFZ) on ARM.  The commpage itself lives above the
+	 * TTBCR split in the kernel pmap (osfmk/arm/pmap.c), visible to every
+	 * task, so there is nothing to create here.
+	 */
 #else
 #error Unknown architecture.
 #endif /* __i386__ || __x86_64__ */
@@ -1929,6 +1935,15 @@ vm_commpage_enter(
 		("commpage: -> enter(%p,%p)\n",
 		 (void *)VM_KERNEL_ADDRPERM(map),
 		 (void *)VM_KERNEL_ADDRPERM(task)));
+
+#if defined(__arm__)
+	/*
+	 * The ARM commpage is a kernel-pmap mapping above the TTBCR split that
+	 * every task already sees; vm_commpage_init() creates no objects, so
+	 * mapping anything here would only shadow it with zero-fill memory.
+	 */
+	return KERN_SUCCESS;
+#endif
 
 	commpage_text_size = _COMM_PAGE_TEXT_AREA_LENGTH;
 	/* the comm page is likely to be beyond the actual end of the VM map */

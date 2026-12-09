@@ -192,6 +192,9 @@ IOReporter::init(IOService *reportingService,
 #if   defined(__i386__) || defined(__x86_64__)
         // Most, but not all Macs use 1GHz
         unit = kIOReportUnit1GHzTicks;
+#elif defined(__arm__)
+        // osfmk/arm/rtclock.c scales mach_absolute_time() to nanoseconds
+        unit = kIOReportUnit1GHzTicks;
 #else
 #error kIOReportUnitHWTicks not defined
 #endif

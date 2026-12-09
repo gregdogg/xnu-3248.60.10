@@ -45,6 +45,8 @@
 #include <i386/rtclock_protos.h>
 #include <i386/mp.h>
 #include <i386/machine_routines.h>
+#elif defined(__arm__)
+#include <arm/mp.h>		/* max_ncpus, MAX_CPUS */
 #endif
 
 #include <kern/clock.h>
@@ -1285,6 +1287,7 @@ kernel_debug_early_end(void)
 	if (cpu_number() != master_cpu)
 		panic("kernel_debug_early_end() not call on boot processor");
 
+#if defined(__i386__) || defined(__x86_64__)
 	/* Fake sentinel marking the start of kernel time relative to TSC */
 	kernel_debug_enter(
 		0,
@@ -1295,6 +1298,10 @@ kernel_debug_early_end(void)
 		0,
 		0,
 		0);
+#else
+	/* No TSC rebase on ARM: mach_absolute_time() starts at boot. */
+	kernel_debug_enter(0, TRACE_TIMESTAMPS, 0, 0, 0, 0, 0, 0);
+#endif
 	for (i = 0; i < kd_early_index; i++) {
 		kernel_debug_enter(
 			0,

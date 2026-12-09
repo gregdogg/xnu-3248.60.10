@@ -52,7 +52,7 @@ extern entropy_data_t EntropyData;
 #define	EARLY_RANDOM_SEED_SIZE		(16)
 #define	EARLY_RANDOM_STATE_STATIC_SIZE	(256)
 
-#if defined (__x86_64__)
+#if defined (__x86_64__) || defined (__arm__)
 #define current_prng_context()	(current_cpu_datap()->cpu_prng)
 #define master_prng_context()	(cpu_datap(master_cpu)->cpu_prng)
 #else

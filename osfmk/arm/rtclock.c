@@ -53,6 +53,7 @@
 #include <sys/kdebug.h>
 
 #include <arm/machine_cpu.h>
+#include <arm/machine_routines.h>
 
 #include <pexpert/pexpert.h>
 #include <pexpert/arm/boot.h>
@@ -183,6 +184,18 @@ void rtclock_intr(arm_saved_state_t * regs)
     splx(x);
 
     return;
+}
+
+/*
+ * Raw hardware timebase.  osfmk/prng calls this from early_random(), which
+ * can run before the SoC timer is registered (pe_arm_get_timebase() would
+ * panic then), so return 0 until it is.
+ */
+uint64_t ml_get_timebase(void)
+{
+    if (gPESocDispatch.get_timebase == NULL)
+        return 0;
+    return gPESocDispatch.get_timebase();
 }
 
 uint64_t mach_absolute_time(void)

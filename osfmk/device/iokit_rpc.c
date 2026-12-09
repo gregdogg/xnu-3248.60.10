@@ -605,6 +605,11 @@ ppnum_t IOGetLastPageNumber(void)
 			highest = lastPage;
 	}
 	return (highest);
+#elif defined(__arm__)
+	/* One contiguous DRAM bank; avail_end is its exclusive end (arm_vm_init.c). */
+	extern uint32_t avail_end;
+
+	return (ppnum_t)(atop(avail_end) - 1);
 #else
 #error unknown arch
 #endif

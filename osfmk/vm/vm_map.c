@@ -10411,6 +10411,8 @@ vm_map_fork(
 	pmap_is64bit =
 #if defined(__i386__) || defined(__x86_64__)
 			       old_map->pmap->pm_task_map != TASK_MAP_32BIT;
+#elif defined(__arm__)
+			       FALSE;		/* ARMv7 tasks are always 32-bit */
 #else
 #error Unknown architecture.
 #endif
