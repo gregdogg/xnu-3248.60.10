@@ -64,15 +64,14 @@
 #define SHARED_REGION_NESTING_MAX_PPC64		0x0000000010000000ULL
 
 /*
- * 32-bit ARM: directly above the main thread stack (USRSTACK 0x2FE00000),
- * so the two never overlap, and covering the 0x30000000 link address of
- * iOS 4/5-era armv7 dyld shared caches with room for larger caches.
- * A cache linked lower (e.g. 0x2C000000 on later iOS) needs USRSTACK moved
- * down first.
+ * 32-bit ARM: [0x20000000, 0x40000000), ending where the commpage starts.
+ * Sized for the iOS 9.3.5 (13G36) armv7 dyld shared cache, which maps
+ * 0x20000000-0x3A7A4000 (r-x 0x20000000, rw- 0x344BC000, r-- 0x372F0000).
+ * The main thread stack (USRSTACK) sits just below, at 0x1FE00000.
  */
-#define SHARED_REGION_BASE_ARM			0x30000000ULL
+#define SHARED_REGION_BASE_ARM			0x20000000ULL
 #define SHARED_REGION_SIZE_ARM			0x20000000ULL
-#define SHARED_REGION_NESTING_BASE_ARM		0x30000000ULL
+#define SHARED_REGION_NESTING_BASE_ARM		0x20000000ULL
 #define SHARED_REGION_NESTING_SIZE_ARM		0x20000000ULL
 #define SHARED_REGION_NESTING_MIN_ARM		0x00100000ULL	/* one L1 section */
 #define SHARED_REGION_NESTING_MAX_ARM		0xFFF00000ULL

@@ -56,7 +56,8 @@
 #include <vm/vm_kern.h>
 #include <vm/pmap.h>
 
-#define USRSTACK    0x2FE00000
+/* Below the shared region (0x20000000); must match bsd/arm/vmparam.h. */
+#define USRSTACK    0x1FE00000
 
 #define kprintf(args...)
 

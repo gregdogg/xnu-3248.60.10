@@ -3,7 +3,8 @@
 
 #include <sys/resource.h>
 
-#define	USRSTACK	(0x2fe00000)
+/* Just below the shared region at 0x20000000 (see mach/shared_region.h). */
+#define	USRSTACK	(0x1fe00000)
 
 /*
  * Virtual memory related constants, all in bytes
