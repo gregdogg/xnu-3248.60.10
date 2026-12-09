@@ -282,6 +282,77 @@ mach_msg_send_from_kernel_with_options_legacy(
  *		MACH_RCV_PORT_DIED	The reply port was deallocated.
  */
 
+/*
+ *	Routine:	mach_msg_destroy_from_kernel
+ *	Purpose:
+ *		Destroy a reply message that a KernelUser MIG stub received
+ *		but cannot use (wrong id, bad size, ...).  The reply has been
+ *		copied out to the kernel by ipc_kmsg_copyout_to_kernel, so its
+ *		ports are object pointers and its OOL memory is vm_map_copy_t;
+ *		the destination right was already consumed by the copyout.
+ *	Conditions:
+ *		Nothing locked.
+ */
+void
+mach_msg_destroy_from_kernel(mach_msg_header_t *msg)
+{
+	mach_msg_bits_t mbits = msg->msgh_bits;
+	ipc_object_t object;
+	mach_msg_body_t *body;
+	mach_msg_descriptor_t *daddr;
+	mach_msg_size_t i;
+
+	object = (ipc_object_t) msg->msgh_remote_port;
+	if (IO_VALID(object))
+		ipc_object_destroy(object, MACH_MSGH_BITS_REMOTE(mbits));
+
+	/* For simple messages, we're done */
+	if ((mbits & MACH_MSGH_BITS_COMPLEX) == 0)
+		return;
+
+	/* Discard descriptor contents */
+	body = (mach_msg_body_t *) (msg + 1);
+	daddr = (mach_msg_descriptor_t *) (body + 1);
+
+	for (i = 0; i < body->msgh_descriptor_count; i++, daddr++) {
+		switch (daddr->type.type) {
+		case MACH_MSG_PORT_DESCRIPTOR: {
+			mach_msg_port_descriptor_t *dsc = &daddr->port;
+
+			object = (ipc_object_t) dsc->name;
+			if (IO_VALID(object))
+				ipc_object_destroy(object, dsc->disposition);
+			break;
+		}
+		case MACH_MSG_OOL_VOLATILE_DESCRIPTOR:
+		case MACH_MSG_OOL_DESCRIPTOR: {
+			mach_msg_ool_descriptor_t *dsc = &daddr->out_of_line;
+
+			if (dsc->size > 0 && dsc->address != NULL)
+				vm_map_copy_discard((vm_map_copy_t) dsc->address);
+			break;
+		}
+		case MACH_MSG_OOL_PORTS_DESCRIPTOR: {
+			mach_msg_ool_ports_descriptor_t *dsc = &daddr->ool_ports;
+			ipc_object_t *objects = (ipc_object_t *) dsc->address;
+			mach_msg_type_number_t j;
+
+			if (dsc->count == 0 || objects == NULL)
+				break;
+			for (j = 0; j < dsc->count; j++) {
+				object = objects[j];
+				if (IO_VALID(object))
+					ipc_object_destroy(object, dsc->disposition);
+			}
+			kfree(dsc->address, (vm_size_t) dsc->count * sizeof(mach_port_t));
+			break;
+		}
+		default:
+			break;
+		}
+	}
+}
+
 mach_msg_return_t mach_msg_rpc_from_kernel_body(mach_msg_header_t *msg, 
         mach_msg_size_t send_size, mach_msg_size_t rcv_size, boolean_t legacy);
 

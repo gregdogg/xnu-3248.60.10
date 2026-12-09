@@ -106,7 +106,7 @@ struct pmap {
     boolean_t pm_shared;        /* nested pmap? */
     int pm_nx;                  /* protection for pmap */
     task_map_t pm_task_map;     /* process task map */
-    struct pmap_statistics pm_stats;
+    struct pmap_statistics stats;
     uint32_t pm_l1_size;
     uint32_t pm_asid;           /* Old... */
     vm_object_t pm_obj;

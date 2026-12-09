@@ -376,11 +376,11 @@ void ml_static_mfree(vm_offset_t vaddr, vm_size_t size)
          vaddr_cur += PAGE_SIZE) {
         ppn = pmap_find_phys(kernel_pmap, vaddr_cur);
         if (ppn != (vm_offset_t)NULL) {
-                kernel_pmap->pm_stats.resident_count++;
-            if (kernel_pmap->pm_stats.resident_count >
-                kernel_pmap->pm_stats.resident_max) {
-                kernel_pmap->pm_stats.resident_max =
-                    kernel_pmap->pm_stats.resident_count;
+                kernel_pmap->stats.resident_count++;
+            if (kernel_pmap->stats.resident_count >
+                kernel_pmap->stats.resident_max) {
+                kernel_pmap->stats.resident_max =
+                    kernel_pmap->stats.resident_count;
             }
             pmap_remove(kernel_pmap, vaddr_cur, vaddr_cur+PAGE_SIZE);
             freed_pages++;
@@ -442,6 +442,32 @@ vm_size_t ml_nofault_copy(vm_offset_t virtsrc, vm_offset_t virtdst, vm_size_t si
     }
 
     return nbytes;
+}
+
+/*
+ *	Routine:        ml_validate_nofault
+ *	Function:	Check that every page of [virtsrc, virtsrc + size) has a
+ *			kernel translation to managed memory, so it can be read
+ *			without faulting.  Used from debugger context (stackshot),
+ *			so it uses the lock-free hardware VA->PA translation
+ *			rather than pmap_extract(), which takes the pmap lock.
+ */
+boolean_t ml_validate_nofault(vm_offset_t virtsrc, vm_size_t size)
+{
+    while (size > 0) {
+        ppnum_t pn = pmap_find_phys_fvtp(kernel_pmap, (addr64_t) virtsrc);
+        vm_size_t count;
+
+        if (pn == 0 || !pmap_valid_page(pn))
+            return FALSE;
+
+        count = PAGE_SIZE - (virtsrc & PAGE_MASK);
+        if (count > size)
+            count = size;
+        virtsrc += count;
+        size -= count;
+    }
+    return TRUE;
 }
 
 boolean_t ml_thread_is64bit(thread_t thread)

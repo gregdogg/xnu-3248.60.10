@@ -678,6 +678,12 @@ vm_shared_region_create(
 			pmap_nesting_start = SHARED_REGION_NESTING_BASE_PPC;
 			pmap_nesting_size = SHARED_REGION_NESTING_SIZE_PPC;
 			break;
+		case CPU_TYPE_ARM:
+			base_address = SHARED_REGION_BASE_ARM;
+			size = SHARED_REGION_SIZE_ARM;
+			pmap_nesting_start = SHARED_REGION_NESTING_BASE_ARM;
+			pmap_nesting_size = SHARED_REGION_NESTING_SIZE_ARM;
+			break;
 		default:
 			SHARED_REGION_TRACE_ERROR(
 				("shared_region: create: unknown cpu type %d\n",

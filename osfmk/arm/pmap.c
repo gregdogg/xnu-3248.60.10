@@ -1453,14 +1453,14 @@ void pmap_change_wiring(pmap_t map, vm_map_offset_t va, boolean_t wired)
          * We are wiring down the mapping.
          */
         pmap_ledger_credit(map, task_ledgers.wired_mem, PAGE_SIZE);
-        OSAddAtomic(+1, &map->pm_stats.wired_count);
+        OSAddAtomic(+1, &map->stats.wired_count);
         phys_attribute_set(pa >> PAGE_SHIFT, PMAP_OSPTE_TYPE_WIRED);
     } else {
         /*
          * Unwiring the mapping.
          */
-        assert(map->pm_stats.wired_count >= 1);
-        OSAddAtomic(-1, &map->pm_stats.wired_count);
+        assert(map->stats.wired_count >= 1);
+        OSAddAtomic(-1, &map->stats.wired_count);
         phys_attribute_clear(pa >> PAGE_SHIFT, PMAP_OSPTE_TYPE_WIRED);
         pmap_ledger_debit(map, task_ledgers.wired_mem, PAGE_SIZE);
     }
@@ -1898,12 +1898,12 @@ void pmap_sync_page_attributes_phys(ppnum_t pa)
  */
 int pmap_resident_max(pmap_t pmap)
 {
-    return ((pmap)->pm_stats.resident_max);
+    return ((pmap)->stats.resident_max);
 }
 
 int pmap_resident_count(pmap_t pmap)
 {
-    return ((pmap)->pm_stats.resident_count);
+    return ((pmap)->stats.resident_count);
 }
 
 /**
@@ -1939,7 +1939,7 @@ void pmap_copy_part_page(ppnum_t src, vm_offset_t src_offset, ppnum_t dst, vm_of
     assert((((dst << PAGE_SHIFT) & PAGE_MASK) + dst_offset + len) <= PAGE_SIZE);
     assert((((src << PAGE_SHIFT) & PAGE_MASK) + src_offset + len) <= PAGE_SIZE);
 
-    ovbcopy((void *)(phys_to_virt(src << PAGE_SHIFT) + src_offset), (void *)(phys_to_virt(dst << PAGE_SHIFT) + src_offset), len);
+    ovbcopy((void *)(phys_to_virt(src << PAGE_SHIFT) + src_offset), (void *)(phys_to_virt(dst << PAGE_SHIFT) + dst_offset), len);
 }
 
 /**
@@ -1955,8 +1955,8 @@ void pmap_common_init(pmap_t pmap)
     pmap->pm_refcnt = 1;
     pmap->pm_nx = 0;
     pmap->pm_shared = FALSE;
-    pmap->pm_stats.resident_count = 0;
-    pmap->pm_stats.wired_count = 0;
+    /* All counters, including the 3248 device/internal/external/compressed ones task_info reads. */
+    bzero(&pmap->stats, sizeof(pmap->stats));
 }
 
 /**
@@ -2116,6 +2116,13 @@ ppnum_t pmap_find_phys_fvtp(pmap_t pmap, addr64_t va)
     uint32_t ptep, pte, ppn;
     uint32_t virt = (va & L2_ADDR_MASK), par;
     boolean_t is_priv = (pmap == kernel_pmap) ? TRUE : FALSE;
+
+    /*
+     * The translation request and the PAR read must happen on one CPU with
+     * nothing in between that could issue its own translation; the exit
+     * path below re-enables preemption.
+     */
+    disable_preemption();
 
     /*
      * TTBCR split means that commonpage is at 0x40000000, in kernel_pmap.
@@ -2917,12 +2924,12 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
 
         if (wired) {
             if (!phys_attribute_test(pa, PMAP_OSPTE_TYPE_WIRED)) {
-                OSAddAtomic(+1, &pmap->pm_stats.wired_count);
+                OSAddAtomic(+1, &pmap->stats.wired_count);
                 phys_attribute_set(pa, PMAP_OSPTE_TYPE_WIRED);
                 pmap_ledger_credit(pmap, task_ledgers.wired_mem, PAGE_SIZE);
             } else {
-                assert(pmap->pm_stats.wired_count >= 1);
-                OSAddAtomic(-1, &pmap->pm_stats.wired_count);
+                assert(pmap->stats.wired_count >= 1);
+                OSAddAtomic(-1, &pmap->stats.wired_count);
                 pmap_ledger_debit(pmap, task_ledgers.wired_mem, PAGE_SIZE);
             }
         }
@@ -2965,13 +2972,13 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
              */
             {
                 pmap_ledger_debit(pmap, task_ledgers.phys_mem, PAGE_SIZE);
-                assert(pmap->pm_stats.resident_count >= 1);
-                OSAddAtomic(-1, &pmap->pm_stats.resident_count);
+                assert(pmap->stats.resident_count >= 1);
+                OSAddAtomic(-1, &pmap->stats.resident_count);
             }
 
             if (phys_attribute_test(pa, PMAP_OSPTE_TYPE_WIRED)) {
-                assert(pmap->pm_stats.wired_count >= 1);
-                OSAddAtomic(-1, &pmap->pm_stats.wired_count);
+                assert(pmap->stats.wired_count >= 1);
+                OSAddAtomic(-1, &pmap->stats.wired_count);
                 phys_attribute_clear(pa, PMAP_OSPTE_TYPE_WIRED);
             }
 
@@ -3078,11 +3085,11 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
     /*
      * Enter and count the mapping.
      */
-    pmap->pm_stats.resident_count++;
+    pmap->stats.resident_count++;
     pmap_ledger_credit(pmap, task_ledgers.phys_mem, PAGE_SIZE);
 
     if (wired) {
-        pmap->pm_stats.wired_count++;
+        pmap->stats.wired_count++;
         pmap_ledger_credit(pmap, task_ledgers.phys_mem, PAGE_SIZE);
     }
 
@@ -3422,16 +3429,16 @@ void pmap_remove_range(pmap_t pmap, vm_map_offset_t start_vaddr, pt_entry_t * sp
     /*
      * Make sure the amount removed isn't... weird.
      */
-    if (pmap->pm_stats.resident_count < num_removed)
+    if (pmap->stats.resident_count < num_removed)
         panic("pmap_remove_range: resident_count");
     pmap_ledger_debit(pmap, task_ledgers.phys_mem, num_removed * PAGE_SIZE);
-    assert(pmap->pm_stats.resident_count >= num_removed);
-    OSAddAtomic(-num_removed, &pmap->pm_stats.resident_count);
+    assert(pmap->stats.resident_count >= num_removed);
+    OSAddAtomic(-num_removed, &pmap->stats.resident_count);
 
-    if (pmap->pm_stats.wired_count < num_unwired)
+    if (pmap->stats.wired_count < num_unwired)
         panic("pmap_remove_range: wired_count");
-    assert(pmap->pm_stats.wired_count >= num_unwired);
-    OSAddAtomic(-num_unwired, &pmap->pm_stats.wired_count);
+    assert(pmap->stats.wired_count >= num_unwired);
+    OSAddAtomic(-num_unwired, &pmap->stats.wired_count);
     pmap_ledger_debit(pmap, task_ledgers.wired_mem, num_unwired * PAGE_SIZE);
 
     return;
@@ -3653,10 +3660,10 @@ void pmap_page_protect(ppnum_t pn, vm_prot_t prot)
                 *(pt_entry_t *) pte = 0;
                 pmap_flush_tlbs(pmap, vaddr, vaddr + PAGE_SIZE);
                 phys_attribute_clear(pn, PMAP_OSPTE_TYPE_REFERENCED | PMAP_OSPTE_TYPE_MODIFIED);
-                if (pmap->pm_stats.resident_count < 1)
+                if (pmap->stats.resident_count < 1)
                     panic("pmap_page_protect: resident_count");
-                assert(pmap->pm_stats.resident_count >= 1);
-                OSAddAtomic(-1, (SInt32 *) & pmap->pm_stats.resident_count);
+                assert(pmap->stats.resident_count >= 1);
+                OSAddAtomic(-1, (SInt32 *) & pmap->stats.resident_count);
                 pmap_ledger_debit(pmap, task_ledgers.phys_mem, PAGE_SIZE);
 
                 /*
