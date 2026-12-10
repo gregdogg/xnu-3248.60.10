@@ -24,6 +24,8 @@ class AppleARMPE:public IODTPlatformExpert {
     virtual const char *deleteList(void) APPLE_KEXT_OVERRIDE;
     virtual const char *excludeList(void) APPLE_KEXT_OVERRIDE;
     virtual void registerNVRAMController(IONVRAMController * caller) APPLE_KEXT_OVERRIDE;
+    virtual long getGMTTimeOfDay(void) APPLE_KEXT_OVERRIDE;
+    virtual void setGMTTimeOfDay(long secs) APPLE_KEXT_OVERRIDE;
 
 };
 

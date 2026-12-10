@@ -9,6 +9,7 @@
 #include "AppleARMPE.h"
 #include <kern/debug.h>
 #include <pexpert/device_tree.h>
+#include <kern/clock.h>
 
 #define HIGH_SCORE  100000
 #define super IOPlatformExpert
@@ -44,12 +45,11 @@ bool AppleARMPE::start(IOService * provider)
     registerService();
 
     /*
-     * Let these time out to let everything else initialize right. 
+     * There is no RTC driver: getGMTTimeOfDay() keeps time from the loader's
+     * /chosen/rtc-epoch. Publish IORTC now, or IOKitInitializeTime() waits
+     * 30 seconds for it in bsd_init().
      */
-#if 0
-    publishResource("IONVRAM");
     publishResource("IORTC");
-#endif
 
     OSData *        prop;
     bool        ok = false;
@@ -63,6 +63,40 @@ bool AppleARMPE::start(IOService * provider)
         populate_model_name((char *) "Power Macintosh");
 
     return true;
+}
+
+/*
+ * Calendar time without an RTC driver: seconds since 1970 at boot come from
+ * the loader's /chosen/rtc-epoch (a 32-bit cell; 0 if absent), and the clock
+ * runs from mach_absolute_time() (nanoseconds on ARM). setGMTTimeOfDay()
+ * moves the base, so the time set by settimeofday() holds until reboot.
+ */
+static long gRTCBootEpoch = -1;
+
+static long AppleARMPE_uptimeSeconds(void)
+{
+    return (long)(mach_absolute_time() / NSEC_PER_SEC);
+}
+
+long AppleARMPE::getGMTTimeOfDay(void)
+{
+    if (gRTCBootEpoch < 0) {
+        DTEntry entry;
+        void *prop;
+        unsigned int size;
+
+        gRTCBootEpoch = 0;
+        if (DTLookupEntry(NULL, "/chosen", &entry) == kSuccess &&
+            DTGetProperty(entry, "rtc-epoch", &prop, &size) == kSuccess &&
+            size >= sizeof(uint32_t))
+            gRTCBootEpoch = (long)*(uint32_t *)prop;
+    }
+    return gRTCBootEpoch + AppleARMPE_uptimeSeconds();
+}
+
+void AppleARMPE::setGMTTimeOfDay(long secs)
+{
+    gRTCBootEpoch = secs - AppleARMPE_uptimeSeconds();
 }
 
 const char *AppleARMPE::deleteList(void)

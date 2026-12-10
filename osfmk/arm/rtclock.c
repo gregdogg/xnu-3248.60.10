@@ -82,15 +82,20 @@ uint64_t tscFreq = 0, tscFCvtt2n, tscFCvtn2t;
 
 uint64_t rtclock_timer_scale_convert(void)
 {
-    uint64_t ticks;
-    uint64_t nsecs = pe_arm_get_timebase(NULL);
+    uint64_t ticks = pe_arm_get_timebase(NULL);
+    uint64_t secs;
 
-    /* nanoseconds = (((rdtsc - rnt_tsc_base) * 10e9) / tscFreq) - rnt_ns_base; */
     if(!tscFreq)
         return 0;
 
-    ticks = (nsecs * NSEC_PER_SEC / tscFreq);
-    return ticks;
+    /*
+     * nanoseconds = ticks * 10^9 / tscFreq, split at whole seconds:
+     * ticks * 10^9 overflows 64 bits after 2^64 / 10^9 ticks (45 minutes
+     * at 6.75 MHz), but the remainder (< tscFreq) times 10^9 does not
+     * for any tscFreq below 18 GHz.
+     */
+    secs = ticks / tscFreq;
+    return secs * NSEC_PER_SEC + ((ticks - secs * tscFreq) * NSEC_PER_SEC) / tscFreq;
 }
 
 static uint64_t deadline_to_decrementer(uint64_t deadline, uint64_t now)

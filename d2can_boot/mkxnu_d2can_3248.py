@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""Build out/xnu-d2can-3248.img: an Android boot image that boots the XNU-3248
+ARM kernel built from this tree on the Samsung SGH-I747M (d2can, MSM8960).
+
+    fastboot boot out/xnu-d2can-3248.img      (or flash it to BOOT)
+
+aboot loads the boot image's "kernel" (a small inflate stub) at 0x80208000 and its
+"ramdisk" (the zlib-compressed XNU memory image) at 0x82200000, then jumps to the
+stub with the MMU off. The stub inflates the image to its physical addresses and
+jumps to the trampoline, which fills boot_args Video from the live MDP4 DMA_P
+scanout aboot left running and enters XNU like iBoot would (MMU off, r0 =
+boot_args, physical).
+
+Memory image, from PHYS (0x80300000; aboot owns 0x80000000..0x80300000):
+    kernel segments    VA 0x80001000.. -> PA VA - VIRT + PHYS (from the Mach-O)
+    DeviceTree         page aligned after the kernel's last segment
+    boot_args          one page
+    trampoline         one page
+    [ramdisk]          --ramdisk, announced as /chosen/memory-map/RAMDisk
+    topOfKernelData    16 KB aligned: locore.s builds its L1 table here and
+                       arm_vm_init() its page tables after it
+
+Unlike mkxnu_d2can.py this patches nothing in the kernel: the board support is
+in the kernel (pexpert/arm/pe_apq8060.c), so there are no KPATCH/AMFI/shim
+offsets to keep in step with a kernelcache.
+
+Progress without UART: bands 0..3 are painted on the screen by the stub and the
+trampoline (0 stub entry, 1 image inflated, 2 trampoline, 3 green: boot_args
+Video filled from DMA_P / red: DMA_P unusable), then the kernel draws dbg_mark()
+squares near the bottom (1..15, arm_init checkpoints) and its text console. The
+kernel also keeps a RAM log ring at the address printed as log= (same layout as
+the shim's exy_log).
+
+Usage: mkxnu_d2can_3248.py [--args "-v serial=3"] [--ramdisk root.hfs] [--stop] [-o out/xnu-d2can-3248.img]
+"""
+import argparse, os, shutil, struct, subprocess, sys, tempfile, time, zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+KERNEL = os.path.join(ROOT, "BUILD/obj/DEVELOPMENT_ARM_MSM8960_TOUCHPAD/kernel.development.msm8960_touchpad")
+DTREE = os.path.join(ROOT, "fw/DeviceTree.n94ap.bin")
+INFLATE_C = os.path.join(HERE, "xnushim_d2can/inflate_stub.c")
+OUT = os.path.join(ROOT, "out/xnu-d2can-3248.img")
+
+PHYS, VIRT = 0x80300000, 0x80000000
+MEMSIZE = 0x02800000            # XNU RAM: 0x80300000..0x82B00000 (as mkxnu_d2can.py)
+PAGE = 0x1000
+L1_ALIGN = 0x4000
+VM_INIT_RESERVE = 0x180000      # arm_vm_init: 2 L1 + identity/managed L2 + 1 MB L2 + vectors after top
+MDP_DMA_P = 0x05190000          # MDP4 DMA_P: +4 h << 16 | w, +8 buffer PA, +0xc stride
+
+# Android boot image, as mkxnu_d2can.py: aboot puts these where the stub expects them.
+STUB_PA = 0x80208000            # boot image "kernel"
+STUB_SP = 0x80207ff0
+ZIMG_PA = 0x82200000            # boot image "ramdisk": zlib image
+TAGS_PA = 0x80200100
+SECOND_PA = 0x81100000
+BOOT_PAGE = 2048
+BOOT_PARTITION = 10485760
+
+# /chosen and /cpus/cpu0 values (set where the node exists; DT_ADD creates them).
+# shortcut: one-node-name match, fine for these names; use full paths if names collide.
+DT_SET = {
+    ("cpu0", "timebase-frequency"): 6_750_000,      # KPSS DGT, pe_apq8060.c
+    ("cpu0", "fixed-frequency"): 6_750_000,
+    ("cpu0", "clock-frequency"): 1_500_000_000,     # Krait MSM8960
+    ("cpu0", "bus-frequency"): 200_000_000,
+    ("cpu0", "memory-frequency"): 533_000_000,
+    ("cpu0", "peripheral-frequency"): 100_000_000,
+    # IODTNVRAM walks the CHRP partitions; a zero-length header loops forever
+    ("chosen", "nvram-proxy-data"): lambda n: nvram_image(n),
+    # BaseBoard BSPlatform / libMobileGestalt require non-zero display-scale & board/chip IDs
+    ("chosen", "display-scale"): 2,
+    ("chosen", "board-id"): 8,                      # n94ap (iPhone4,1)
+    ("chosen", "chip-id"): 0x8940,                  # S5L8940X (A5)
+    ("chosen", "unique-chip-id"): (0x4558594E, 0x34343132),
+    ("clcd", "dot-pitch"): 306,                     # Galaxy S3 306 PPI
+}
+
+# Properties XNU-3248 needs that the IPSW DeviceTree may lack, created if missing.
+def dt_add(epoch):
+    return {
+        # early_random() takes 64 bytes; short seeds are padded with timing jitter (random.c)
+        ("chosen", "random-seed"): os.urandom(64),
+        # AppleARMPE::getGMTTimeOfDay(): calendar seconds at boot (no RTC driver)
+        ("chosen", "rtc-epoch"): struct.pack("<I", epoch & 0xFFFFFFFF),
+        # PE_init_platform: lets PE_i_can_has_debugger() honour debug= boot-args
+        ("chosen", "debug-enabled"): struct.pack("<I", 1),
+        ("chosen", "firmware-version"): b"m0xnu-d2can-xnu3248\0",
+    }
+
+# mkxnu_d2can.py renamed properties that Apple's prelinked AppleARMPE / AppleS5L8940XIO /
+# AppleARMCPU read (secure-root-prefix, bus-timeout, function-enable_core, ...). The
+# drivers built in this tree (iokit/Drivers/KernelBuiltIn/ARM) read none of them, so
+# nothing needs hiding; the table stays for properties a later driver must not see.
+DT_RENAME = {}
+
+# No driver built into this kernel binds below /arm-io, and the IPSW's A5 blocks are
+# absent on MSM8960: every /arm-io child gets compatible = "disabled". Top-level board
+# devices are disabled the same way.
+ARM_IO_KEEP = set()
+TOP_OFF = {"buttons", "dock", "charger", "baseband", "backlight", "sacm"}
+
+
+def nvram_image(n):
+    """CHRP NVRAM image: "common" partition with 16-byte platform-uuid so IOPlatformUUID / gethostuuid() work."""
+    def part(sig, size, name, body=b""):
+        h = bytearray(struct.pack("<BBH12s", sig, 0, size // 16, name))
+        c = h[0]
+        for b in h[2:]:  # CHRP header checksum: 8-bit sum with end-around carry
+            c += b
+            c = (c & 0xFF) + (c >> 8)
+        h[1] = c
+        return bytes(h) + body + bytes(size - 16 - len(body))
+    half = n // 2 & ~15
+    common_vars = b"platform-uuid=S3IOS935MSM8960!\x00"
+    img = part(0x70, half, b"common", common_vars) + part(0x7F, n - half, b"wwwwwwwwwwww")
+    assert len(img) == n and n % 16 == 0
+    return img
+
+
+def align(x, a):
+    return (x + a - 1) & ~(a - 1)
+
+
+def p2v(p):
+    return p - PHYS + VIRT
+
+
+def v2p(v):
+    return v - VIRT + PHYS
+
+
+# --- Mach-O ---------------------------------------------------------------------------
+
+def macho(m):
+    """32-bit ARM MH_EXECUTE: segments [(name, va, vmsize, fileoff, filesize)], entry, symbols."""
+    magic, cputype, _, filetype, ncmds = struct.unpack_from("<IiiII", m)
+    assert (magic, cputype, filetype) == (0xFEEDFACE, 12, 2), "need a 32-bit ARM MH_EXECUTE kernel"
+    segs, entry, syms, off = [], None, {}, 28
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", m, off)
+        if cmd == 1:  # LC_SEGMENT
+            name = m[off + 8:off + 24].rstrip(b"\0").decode()
+            va, vs, fo, fs = struct.unpack_from("<IIII", m, off + 24)
+            if vs:
+                segs.append((name, va, vs, fo, fs))
+        elif cmd == 5:  # LC_UNIXTHREAD: flavor, count, r0..r12, sp, lr, pc
+            flavor, count = struct.unpack_from("<II", m, off + 8)
+            assert flavor == 1 and count >= 17, "LC_UNIXTHREAD is not ARM_THREAD_STATE"
+            entry = struct.unpack_from("<I", m, off + 16 + 15 * 4)[0]
+        elif cmd == 2:  # LC_SYMTAB
+            symoff, nsyms, stroff, _ = struct.unpack_from("<IIII", m, off + 8)
+            for i in range(nsyms):
+                strx, ntype, _, _, value = struct.unpack_from("<IBBhI", m, symoff + 12 * i)
+                if ntype & 0x0E == 0x0E:  # N_SECT
+                    end = m.index(b"\0", stroff + strx)
+                    syms[m[stroff + strx:end].decode(errors="replace")] = value
+        off += size
+    assert segs and entry is not None, "no segments or no LC_UNIXTHREAD"
+    return sorted(segs, key=lambda s: s[1]), entry, syms
+
+
+# --- Apple DeviceTree -----------------------------------------------------------------
+# node: u32 nprops, u32 nchildren, props, children
+# prop: char name[32], u32 length (bit 31: placeholder iBoot fills), value padded to 4
+
+class Node:
+    def __init__(self, props=None, children=None):
+        self.props = props or []      # [[name, bytes]]
+        self.children = children or []
+
+    def get(self, key):
+        for p in self.props:
+            if p[0] == key:
+                return p[1]
+        return None
+
+    def set(self, key, val):
+        for p in self.props:
+            if p[0] == key:
+                p[1] = val
+                return
+        self.props.append([key, val])
+
+    @property
+    def name(self):
+        v = self.get("name")
+        return v.split(b"\0")[0].decode() if v else ""
+
+    def child(self, name):
+        return next((c for c in self.children if c.name == name), None)
+
+    def walk(self, parent=None):
+        yield self, parent
+        for c in self.children:
+            yield from c.walk(self)
+
+
+def dt_parse(buf):
+    def node(off):
+        nprops, nchildren = struct.unpack_from("<II", buf, off)
+        off += 8
+        n = Node()
+        for _ in range(nprops):
+            key = buf[off:off + 32].split(b"\0")[0].decode()
+            ln = struct.unpack_from("<I", buf, off + 32)[0] & 0x7FFFFFFF  # iBoot clears bit 31
+            n.props.append([key, bytes(buf[off + 36:off + 36 + ln])])
+            off += 36 + align(ln, 4)
+        for _ in range(nchildren):
+            c, off = node(off)
+            n.children.append(c)
+        return n, off
+    root, end = node(0)
+    assert end <= len(buf), "DeviceTree truncated"
+    return root
+
+
+def dt_emit(n):
+    out = bytearray(struct.pack("<II", len(n.props), len(n.children)))
+    for key, val in n.props:
+        assert len(key) < 32, key
+        out += key.encode().ljust(32, b"\0") + struct.pack("<I", len(val))
+        out += val + bytes(align(len(val), 4) - len(val))
+    for c in n.children:
+        out += dt_emit(c)
+    return bytes(out)
+
+
+def u32s(*v):
+    return struct.pack(f"<{len(v)}I", *v)
+
+
+def cstr(s):
+    return s.encode() + b"\0"
+
+
+def dt_builtin():
+    """Minimal DeviceTree for this kernel's built-in drivers (no IPSW DeviceTree needed)."""
+    N = lambda props, children=(): Node([[k, v] for k, v in props], list(children))
+    cpu0 = N([("name", cstr("cpu0")), ("device_type", cstr("cpu")), ("reg", u32s(0)),
+              ("compatible", b"qcom,krait\0ARM,v7\0"), ("timebase-frequency", u32s(0)),
+              ("fixed-frequency", u32s(0)), ("clock-frequency", u32s(0)), ("bus-frequency", u32s(0)),
+              ("memory-frequency", u32s(0)), ("peripheral-frequency", u32s(0))])
+    return N([("name", cstr("device-tree")), ("compatible", b"SGH-I747M\0MSM8960\0"),
+              ("model", cstr("SGH-I747M")), ("#address-cells", u32s(1)), ("#size-cells", u32s(1))], [
+        N([("name", cstr("chosen"))], [N([("name", cstr("memory-map"))])]),
+        N([("name", cstr("options"))]),
+        N([("name", cstr("memory")), ("device_type", cstr("memory")), ("reg", u32s(PHYS, MEMSIZE))]),
+        N([("name", cstr("cpus")), ("#address-cells", u32s(1)), ("#size-cells", u32s(0))], [cpu0]),
+        N([("name", cstr("arm-io")), ("compatible", b"msm8960-io\0arm-io\0"), ("device_type", cstr("soc")),
+           ("#address-cells", u32s(1)), ("#size-cells", u32s(1)), ("ranges", u32s(0, 0, 0x10000000)),
+           ("reg", u32s(0, 0x10000000))]),
+    ])
+
+
+def dt_fixup(root, epoch, ramdisk=None):
+    """Do to the DeviceTree what iBoot would, for this kernel.
+
+    ramdisk = (phys, size): announced as /chosen/memory-map/RAMDisk (what rd=md0 mounts).
+    """
+    cpus = root.child("cpus")
+    assert cpus and cpus.child("cpu0"), "DeviceTree has no /cpus/cpu0"
+    # Uniprocessor port: AppleARMCPU binds every device_type "cpu" node; keep only cpu0.
+    cpus.children = [cpus.child("cpu0")]
+    chosen = root.child("chosen")
+    assert chosen, "DeviceTree has no /chosen"
+    for n, parent in root.walk():
+        name, pname = n.name, parent.name if parent else None
+        for (node, key), val in DT_SET.items():
+            old = n.get(key)
+            if node == name and old is not None:
+                if callable(val):
+                    val = val(len(old))
+                if not isinstance(val, bytes):
+                    val = u32s(*val) if isinstance(val, tuple) else u32s(val)
+                n.set(key, val)
+        for (node, key), new in DT_RENAME.items():
+            for p in n.props:
+                if node == name and p[0] == key:
+                    p[0] = new
+        if (pname == "arm-io" and name not in ARM_IO_KEEP) or (pname == "device-tree" and name in TOP_OFF):
+            # IONameMatch looks at name, compatible, device_type and model
+            n.set("compatible", b"disabled\0")
+            for key in ("device_type", "model"):
+                if n.get(key) is not None:
+                    n.set(key, b"disabled\0")
+    for (node, key), val in dt_add(epoch).items():
+        assert node == "chosen"
+        chosen.set(key, val)
+    if ramdisk:
+        mm = chosen.child("memory-map")
+        if mm is None:
+            mm = Node([["name", cstr("memory-map")]])
+            chosen.children.append(mm)
+        mm.set("RAMDisk", u32s(*ramdisk))
+    return root
+
+
+# --- ARM code -------------------------------------------------------------------------
+
+def tools():
+    """arm-none-eabi binutils/gcc if installed, else clang + ld.lld + llvm-objcopy."""
+    if shutil.which("arm-none-eabi-gcc"):
+        return dict(asm=["arm-none-eabi-as", "-march=armv7-a"],
+                    cc=["arm-none-eabi-gcc", "-mthumb", "-march=armv7-a", "-mfloat-abi=soft"],
+                    ld=["arm-none-eabi-ld"], objcopy="arm-none-eabi-objcopy")
+    tgt = ["--target=armv7a-none-eabi", "-march=armv7-a", "-mfloat-abi=soft"]
+    for t in ("clang", "ld.lld", "llvm-objcopy"):
+        if not shutil.which(t):
+            sys.exit(f"need arm-none-eabi-{{as,gcc,ld,objcopy}} or {t}")
+    return dict(asm=["clang", *tgt, "-c", "-x", "assembler"],
+                cc=["clang", *tgt, "-mthumb"], ld=["ld.lld"], objcopy="llvm-objcopy")
+
+
+def link_binary(objs, ld_script, d):
+    t = tools()
+    elf, out = os.path.join(d, "out.elf"), os.path.join(d, "out.bin")
+    subprocess.run([*t["ld"], "-T", ld_script, *objs, "-o", elf], check=True)
+    subprocess.run([t["objcopy"], "-O", "binary", elf, out], check=True)
+    return open(out, "rb").read()
+
+
+def assemble(src, base):
+    t = tools()
+    with tempfile.TemporaryDirectory() as d:
+        s, o, lds = (os.path.join(d, n) for n in ("a.S", "a.o", "a.ld"))
+        open(s, "w").write(".syntax unified\n.arm\n.global _start\n_start:\n" + src)
+        subprocess.run([*t["asm"], s, "-o", o], check=True)
+        open(lds, "w").write(f"SECTIONS {{ . = {base:#x}; .text : {{ *(.text*) *(.rodata*) }} }}\n")
+        return link_binary([o], lds, d)
+
+
+# Paints band r0 (0..15, panel height / 16 each) with colour r1 on the live DMA_P framebuffer.
+BEACON = f"""
+beacon:
+\tpush\t{{r4-r6, lr}}
+\tldr\tr2, ={MDP_DMA_P:#x}
+\tldr\tr3, [r2, #8]
+\tldr\tr4, [r2, #4]
+\tldr\tr5, [r2, #12]
+\tmov\tr6, r3, lsr #28\t\t@ buffer must lie in 0x8xxxxxxx
+\tcmp\tr6, #8
+\tbne\t2f
+\tmovs\tr4, r4, lsr #20\t\t@ band height = panel height / 16
+\tbeq\t2f
+\tcmp\tr5, #0
+\tbeq\t2f
+\tmul\tr6, r0, r4\t\t\t@ first row of this band
+\tmla\tr3, r6, r5, r3
+\tmul\tr6, r4, r5
+\tmov\tr6, r6, lsr #2\t\t@ words
+1:\tstr\tr1, [r3], #4
+\tsubs\tr6, r6, #1
+\tbne\t1b
+\tdsb
+2:\tpop\t{{r4-r6, pc}}
+\t.ltorg
+"""
+# Bands 8/9/10 = SCTLR.M / .C / .I at handoff.
+PROBE = """
+\tmrc\tp15, 0, r8, c1, c0, 0
+\ttst\tr8, #0x1
+\tmov\tr0, #8
+\tldr\tr1, =0xFFFFFFFF
+\tblne\tbeacon
+\ttst\tr8, #0x4
+\tmov\tr0, #9
+\tldr\tr1, =0xFFFFFFFF
+\tblne\tbeacon
+\ttst\tr8, #0x1000
+\tmov\tr0, #10
+\tldr\tr1, =0xFFFFFFFF
+\tblne\tbeacon
+"""
+
+
+def band(n, color):
+    return f"\tmov\tr0, #{n}\n\tldr\tr1, ={color:#x}\n\tbl\tbeacon\n"
+
+
+def trampoline(ba_phys, entry_phys, display, live_fb, stop):
+    """MMU off, physical. Fill boot_args Video from DMA_P, then r0 = boot_args, enter XNU."""
+    ram_lo, ram_hi = PHYS, PHYS + MEMSIZE
+    fill = f"""
+\tldr\tr2, ={MDP_DMA_P:#x}
+\tldr\tr5, [r2, #8]\t\t@ buffer PA
+\tldr\tr6, [r2, #4]\t\t@ h << 16 | w
+\tldr\tr7, [r2, #12]\t\t@ stride in bytes
+\tmov\tr8, r6, lsl #16
+\tmov\tr8, r8, lsr #16\t\t@ width
+\tmov\tr9, r6, lsr #16\t\t@ height
+\tcmp\tr5, #0
+\tcmpne\tr8, #0
+\tcmpne\tr9, #0
+\tbeq\t8f
+\t@ the kernel uses [PHYS, PHYS+MEMSIZE) as RAM: a buffer there would be overwritten
+\tmul\tr10, r7, r9
+\tadds\tr10, r5, r10\t\t@ end of the buffer
+\tbcs\t8f
+\tldr\tr11, ={ram_lo:#x}
+\tldr\tr12, ={ram_hi:#x}
+\tcmp\tr5, r12
+\tbhs\t1f
+\tcmp\tr10, r11
+\tbhi\t8f
+1:\t@ depth from the stride: >= 4 bytes/pixel 32 bpp, >= 2 (and < 3) 16 bpp; the console has no 24 bpp
+\tmov\tr10, #32
+\tcmp\tr7, r8, lsl #2
+\tbhs\t2f
+\tmov\tr10, #16
+\tadd\tr11, r8, r8, lsl #1
+\tcmp\tr7, r11
+\tbhs\t8f
+\tcmp\tr7, r8, lsl #1
+\tblo\t8f
+2:\tstr\tr5, [r4, #0x14]\t@ Video.v_baseAddr
+\tmov\tr11, #{display}
+\tstr\tr11, [r4, #0x18]\t@ Video.v_display
+\tstr\tr7, [r4, #0x1c]\t@ Video.v_rowBytes
+\tstr\tr8, [r4, #0x20]\t@ Video.v_width
+\tstr\tr9, [r4, #0x24]\t@ Video.v_height
+\tstr\tr10, [r4, #0x28]\t@ Video.v_depth
+{band(3, 0xFF00FF00)}\tb\t9f
+8:
+{band(3, 0xFFFF0000)}""" if live_fb else ""
+    return f"""
+\tcpsid\tif
+\tldr\tsp, ={STUB_SP:#x}
+{band(2, 0xFF0000FF)}\tldr\tr4, ={ba_phys:#x}
+{fill}9:
+{"1:	wfi" + chr(10) + "	b	1b" if stop else ""}
+\tmov\tr0, r4
+\tldr\tpc, ={entry_phys:#x}
+\t.ltorg
+{BEACON}"""
+
+
+def inflate_stub(tramp_phys, start_phys):
+    """Boot image "kernel": runs at STUB_PA, inflates ZIMG_PA to start_phys, jumps to the trampoline."""
+    t = tools()
+    with tempfile.TemporaryDirectory() as d:
+        s, o_s, o_c, lds = (os.path.join(d, n) for n in ("e.S", "e.o", "c.o", "s.ld"))
+        open(lds, "w").write(f"SECTIONS {{ . = {STUB_PA:#x}; .text : {{ *(.text.boot) *(.text*) *(.rodata*) }}"
+                             " .data : { *(.data*) *(.bss*) *(COMMON) } /DISCARD/ : { *(.ARM.exidx*) } }\n")
+        open(s, "w").write(f"""
+\t.syntax unified
+\t.arm
+\t.section .text.boot, "ax"
+\t.global _start
+_start:
+\tcpsid\tif
+\tldr\tsp, ={STUB_SP:#x}
+{band(0, 0xFFFFFFFF)}{PROBE}
+\tldr\tr4, ={tramp_phys:#x}
+\tldr\tr0, ={ZIMG_PA:#x}
+\tldr\tr1, ={start_phys:#x}
+\tmov\tr2, r4
+\tblx\tinflate_boot
+{band(1, 0xFF00FF00)}
+\tmov\tr0, #0\t\t\t@ fresh code: drop stale I-cache / BTB before the jump
+\tmcr\tp15, 0, r0, c7, c5, 0
+\tmcr\tp15, 0, r0, c7, c5, 6
+\tdsb
+\tisb
+\tbx\tr4
+\t.ltorg
+{BEACON}""")
+        subprocess.run([*t["asm"], s, "-o", o_s], check=True)
+        subprocess.run([*t["cc"], "-Os", "-ffreestanding", "-fno-builtin", "-nostdlib", "-c",
+                        INFLATE_C, "-o", o_c], check=True)
+        blob = link_binary([o_s, o_c], lds, d)
+    assert len(blob) <= 0x1000, f"inflate stub too big: {len(blob):#x}"
+    return blob
+
+
+# --- image ----------------------------------------------------------------------------
+
+def boot_args(top, dt_phys, dt_len, cmdline, video):
+    """struct boot_args, pexpert/pexpert/arm/boot.h (Revision 1, Version 2)."""
+    cmd_b = cmdline.encode()
+    if len(cmd_b) >= 256:
+        raise ValueError(f"boot-args too long ({len(cmd_b)} >= 256 bytes): {cmdline!r}")
+    ba = struct.pack("<HHIIII6IIII256s", 1, 2, VIRT, PHYS, MEMSIZE, top, *video,
+                     0, p2v(dt_phys), dt_len, cmd_b)
+    assert len(ba) == 0x138
+    return ba
+
+
+def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, static_fb=None, epoch=None):
+    m = open(kernel, "rb").read()
+    segs, entry, syms = macho(m)
+    assert entry & 1 == 0, f"entry {entry:#x} is Thumb: locore.s _start is ARM"
+    assert segs[0][1] >= VIRT and (segs[0][1] - VIRT) % PAGE == 0, f"__TEXT at {segs[0][1]:#x}"
+    start = v2p(segs[0][1])
+    kend = v2p(max(va + vs for _, va, vs, _, _ in segs))
+
+    if dt_path:
+        dt_root = dt_parse(open(dt_path, "rb").read())
+    else:
+        dt_root = dt_builtin()
+    rd = open(ramdisk, "rb").read() if ramdisk else b""
+    epoch = int(time.time()) if epoch is None else epoch
+
+    # Layout. The DeviceTree's size depends on the RAMDisk entry, not on its address:
+    # emit once with a dummy range to size it.
+    dt_phys = align(kend, PAGE)
+    dt_len = len(dt_emit(dt_fixup(dt_parse(dt_emit(dt_root)), epoch, (0, 0) if rd else None)))
+    ba_phys = align(dt_phys + dt_len, PAGE)
+    tr_phys = ba_phys + PAGE
+    rd_phys = align(tr_phys + PAGE, PAGE)
+    top = align(rd_phys + len(rd), L1_ALIGN)
+    assert top + VM_INIT_RESERVE <= PHYS + MEMSIZE, \
+        f"image top {top:#x} leaves no room for page tables below {PHYS + MEMSIZE:#x}"
+    assert top <= ZIMG_PA, f"image top {top:#x} overlaps the compressed image at {ZIMG_PA:#x}"
+
+    dt = dt_emit(dt_fixup(dt_root, epoch, (rd_phys, len(rd)) if rd else None))
+    assert len(dt) == dt_len
+
+    img = bytearray(top - start)
+
+    def put(phys, data):
+        o = phys - start
+        assert 0 <= o and o + len(data) <= len(img), f"put({phys:#x}, {len(data):#x}) out of image bounds"
+        img[o:o + len(data)] = data
+
+    for _, va, vs, fo, fs in segs:
+        put(v2p(va), m[fo:fo + min(fs, vs)])  # tail up to vs stays zero (bss)
+    put(dt_phys, dt)
+    display = 0 if "-v" in cmdline.split() else 1
+    video = (static_fb[0], display, *static_fb[1:]) if static_fb else (0,) * 6
+    put(ba_phys, boot_args(top, dt_phys, len(dt), cmdline, video))
+    tramp = assemble(trampoline(ba_phys, v2p(entry), display, live_fb and not static_fb, stop), tr_phys)
+    assert len(tramp) <= PAGE, f"trampoline overflows a page ({len(tramp):#x})"
+    put(tr_phys, tramp)
+    put(rd_phys, rd)
+
+    info = dict(start=start, entry=v2p(entry), dt=dt_phys, boot_args=ba_phys, tramp=tr_phys, top=top,
+                kend=kend, ram_end=PHYS + MEMSIZE)
+    if rd:
+        info["ramdisk"] = rd_phys
+    if "_msm_log" in syms:
+        info["log"] = v2p(syms["_msm_log"])
+    return bytes(img), info, segs
+
+
+def boot_image(img, info, out):
+    comp = zlib.compress(img, 9)
+    assert ZIMG_PA + len(comp) <= PHYS + MEMSIZE, "compressed image runs past XNU RAM"
+    stub = inflate_stub(info["tramp"], info["start"])
+    hdr = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!",
+                      len(stub), STUB_PA, len(comp), ZIMG_PA, 0, SECOND_PA, TAGS_PA, BOOT_PAGE, 0, 0,
+                      b"XNU3248-D2CAN", b"", bytes(32), bytes(1024)).ljust(BOOT_PAGE, b"\0")
+    body = hdr + stub.ljust(align(len(stub), BOOT_PAGE), b"\0") + comp.ljust(align(len(comp), BOOT_PAGE), b"\0")
+    assert len(body) <= BOOT_PARTITION, f"image {len(body)} bytes exceeds the {BOOT_PARTITION}-byte BOOT partition"
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "wb") as f:
+        f.write(body)
+    print(f"Wrote {out} ({len(body)} bytes, stub {len(stub)} bytes, image {len(img):#x} -> {len(comp)} compressed)")
+
+
+def selftest():
+    root = dt_builtin()
+    b = dt_emit(root)
+    assert dt_emit(dt_parse(b)) == b, "DeviceTree parse/emit round trip"
+    f = dt_parse(dt_emit(dt_fixup(dt_parse(b), 1234, (0x80900000, 0x1000))))
+    ch = f.child("chosen")
+    assert len(ch.get("random-seed")) == 64 and ch.get("rtc-epoch") == u32s(1234)
+    assert ch.child("memory-map").get("RAMDisk") == u32s(0x80900000, 0x1000)
+    assert f.child("cpus").child("cpu0").get("timebase-frequency") == u32s(6_750_000)
+    assert f.child("arm-io").get("compatible") == b"msm8960-io\0arm-io\0"
+    assert len(boot_args(0, PHYS, 0, "-v", (0,) * 6)) == 0x138
+
+
+def parse_fb(s):
+    try:
+        pa, w, h, stride, bpp = (int(x, 0) for x in s.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError("PA,WIDTH,HEIGHT,STRIDE,BPP")
+    if bpp not in (16, 32):
+        raise argparse.ArgumentTypeError("the console draws 16 or 32 bpp")
+    return (pa, stride, w, h, bpp)  # Boot_Video order after v_display: rowBytes, width, height, depth
+
+
+def main():
+    global MEMSIZE
+    selftest()
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--kernel", default=KERNEL, help="XNU Mach-O (default: this tree's DEVELOPMENT build)")
+    ap.add_argument("--dt", default=DTREE if os.path.exists(DTREE) else "builtin",
+                    help="IPSW DeviceTree to start from, or 'builtin' (default: fw/DeviceTree.n94ap.bin if present)")
+    ap.add_argument("--args", default="-v serial=3",
+                    help="boot-args; serial=3 sends console output through kprintf (screen + RAM log, once)")
+    ap.add_argument("--ramdisk", help="raw HFS+ image to boot as root (adds rd=md0)")
+    ap.add_argument("--normal-boot", action="store_true", help="with --ramdisk: rootdev=md0 instead of rd=md0")
+    ap.add_argument("--memsize", type=lambda s: int(s, 0), default=MEMSIZE,
+                    help=f"XNU RAM from {PHYS:#x}, a multiple of 1 MB (default {MEMSIZE:#x})")
+    ap.add_argument("--fb", type=parse_fb, metavar="PA,W,H,STRIDE,BPP",
+                    help="fixed framebuffer instead of reading the live DMA_P registers")
+    ap.add_argument("--no-fb", action="store_true", help="no framebuffer console (RAM log only)")
+    ap.add_argument("--epoch", type=int, help="calendar seconds at boot for /chosen/rtc-epoch (default: now)")
+    ap.add_argument("--stop", action="store_true", help="stop in the trampoline (tests the plumbing)")
+    ap.add_argument("-o", default=OUT)
+    a = ap.parse_args()
+    if a.memsize % 0x100000:
+        ap.error("--memsize must be a multiple of 1 MB (locore.s maps 1 MB sections)")
+    MEMSIZE = a.memsize
+    if not os.path.exists(a.kernel):
+        sys.exit(f"{a.kernel}: not found; build the kernel first")
+    args = a.args + ((" rootdev=md0" if a.normal_boot else " rd=md0") if a.ramdisk else "")
+    img, info, segs = build(a.kernel, None if a.dt == "builtin" else a.dt, args, a.ramdisk, a.stop,
+                            live_fb=not a.no_fb, static_fb=None if a.no_fb else a.fb, epoch=a.epoch)
+    for name, va, vs, _, _ in segs:
+        print(f"  {name:<16} VA {va:#010x}..{va + vs:#010x}  PA {v2p(va):#010x}")
+    boot_image(img, info, a.o)
+    print(" ".join(f"{k}={v:#x}" for k, v in info.items()), f"size={len(img):#x}", f"args={args!r}")
+
+
+if __name__ == "__main__":
+    main()

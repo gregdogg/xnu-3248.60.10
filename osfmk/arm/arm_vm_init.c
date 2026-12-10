@@ -51,6 +51,7 @@
 #include <arm/misc_protos.h>
 #include <arm/low_globals.h>
 #include <arm/arch.h>
+#include <arm/dbg_fb.h>
 
 #define align_down(p, s)        ((uintptr_t)(p)&~(s-1))
 #define align_up(p, s)          align_down((uintptr_t)(p)+s-1, s)
@@ -395,6 +396,8 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
      */
     vm_offset_t *vecpt_start = (vm_offset_t *)(first_avail), *vectp, *va_vecpt;
     vectp = (vm_offset_t *)addr_to_tte(phys_to_virt(cpu_ttb), VECTORS_BASE);
+    /* RAM past the loaded image is not zeroed: clear the rest of this L2 table. */
+    bzero((void *)phys_to_virt(vecpt_start), L2_SIZE);
     *vectp = (((uint32_t) vecpt_start) | L1_TYPE_PTE);
     va_vecpt = (vm_offset_t *)(phys_to_virt(vecpt_start) + pte_offset(VECTORS_BASE));
 
@@ -420,15 +423,11 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     /*
      * Clean caches and flush TLBs.. 
      */
-    {
-        uint32_t *l1_virt = (uint32_t *)phys_to_virt(cpu_ttb);
-        for (uint32_t i = 0; i < 3; i++) {
-            volatile uint32_t *pte = &l1_virt[(0xF8E00000u >> 20) + i];
-            *pte = ((0x88E00000u + (i << 20)) & 0xFFF00000u) | 0xC02u;
-            __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(pte));
-        }
-        __asm__ volatile("dsb\n\tisb");
-    }
+    /*
+     * The new tables drop locore.s's identity map of the boot framebuffer:
+     * stop dbg_mark() until the platform expert maps it again.
+     */
+    dbg_fb_set(0, 0, 0, 0, 0);
     kdb_printf("arm_vm_init: switching translation-tables now...\n");
     set_mmu_ttb(cpu_ttb);
     set_mmu_ttb_alt(cpu_ttb);

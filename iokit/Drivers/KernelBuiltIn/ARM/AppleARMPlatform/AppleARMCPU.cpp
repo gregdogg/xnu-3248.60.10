@@ -38,6 +38,17 @@ bool AppleARMCPU::start(IOService * provider)
 
     IOLog("AppleARMCPU::start: Starting ARM CPU IOKit provider...\n");
 
+    /*
+     * Uniprocessor port: only the first cpu node becomes the boot CPU. A
+     * second instance would replace gIC, the interrupt controller the boot
+     * CPU's interrupts are registered with.
+     */
+    if (gIC) {
+        IOLog("AppleARMCPU::start: %s ignored, only the boot CPU is supported\n",
+              provider->getName());
+        return false;
+    }
+
     if (!super::start(provider)) {
         panic("Failed to start super IOCPU provider");
     }

@@ -50,193 +50,180 @@
  */
 
 EnterARM(_start)
-    /* First, disable interrupts so that the BL doesn't get any. */
-    ldr     lr, =0x800d74b1
+    /* The loader may have left interrupts enabled. */
     cpsid   if
 
-    /* Band 6 (rows 120..143): WHITE on entry to XNU _start */
-    ldr     r1, =(0x88e00000 + 120 * 2304)
-    ldr     r2, =(0x88e00000 + 144 * 2304)
-    mov     r3, #0xFF
-.Lband6_loop:
-    strb    r3, [r1], #1
-    strb    r3, [r1], #1
-    strb    r3, [r1], #1
-    cmp     r1, r2
-    blo     .Lband6_loop
-
-    /* If MMU is initialized, go the quick way. */
+    /* If the MMU is already on (BootKit-style loader), go the quick way. */
     mrc     p15, 0, r4, c1, c0, 0
-    and     r4, #0x1
-    cmp     r4, #0x1
-    beq     mmu_initialized
+    tst     r4, #0x1
+    bne     mmu_initialized
 
 mmu_reinitialize:
-    /* DBG reinit_entry: rows 128..135 */
-    push    {r1, r2, r3}
-    ldr     r1, =(0x88e00000 + 128 * 2304)
-    ldr     r2, =(0x88e00000 + 136 * 2304)
-    mov     r3, #0x00
-    mov     r12, #0xFF
-.Ldbg_reinit_entry_loop:
-    strb    r3, [r1], #1
-    strb    r12, [r1], #1
-    mov     r4, #0x00
-    strb    r4, [r1], #1
-    cmp     r1, r2
-    blo     .Ldbg_reinit_entry_loop
-    pop     {r1, r2, r3}
     /*
-     * MMU initialization part begins here. -----------------------
+     * The loader jumped here with the MMU off, so this code runs at its
+     * physical address, physBase + (VA - virtBase). Build a section-mapped
+     * L1 table at topOfKernelData that maps:
      *
-     * Basically, all of SDRAM gets remapped to the virtual base.
+     *  - the kernel window: virtBase .. virtBase+memSize -> physBase ..
+     *  - the boot framebuffer (boot_args Video), identity, strongly ordered,
+     *    so dbg_mark() works until arm_vm_init() replaces this table;
+     *  - the 2 MB this code runs from, identity, for the MMU switch.
+     *
+     * physBase and virtBase may differ (MSM8960 d2can: 0x80300000 and
+     * 0x80000000), and then the identity sections fall inside the kernel
+     * window. They are written last, so they win while the MMU comes on,
+     * and are put back to their window mapping once this code runs at its
+     * virtual address.
+     *
+     * Registers: r0 boot_args (physical), r4 L1 table (physical),
+     * r6 section template, r9 first identity section, r10 virtBase,
+     * r11 physBase, r12 memSize.
      */
 
-    /* Adjust DACR register. */
+    /* Domain 0: client. */
     mov     r4, #0x1
-
     mcr     p15, 0, r4, c3, c0, 0
-#ifdef _ARM_ARCH_7
     isb     sy
-#endif
 
-    /* Clean TLB and instruction cache. */
+    /* Invalidate TLBs and I-cache; TTBCR = 0 (TTBR0 translates everything). */
     mov     r4, #0
     mcr     p15, 0, r4, c8, c7, 0
     mcr     p15, 0, r4, c7, c5, 0
     mcr     p15, 0, r4, c2, c0, 2
 
-    /*
-     * Create a dumb mapping for right now. This mapping lies
-     * at the top of kernel data.
-     */
     ldr     r4, [r0, #BOOT_ARGS_TOP_OF_KERNEL]
     ldr     r10, [r0, #BOOT_ARGS_VIRTBASE]
     ldr     r11, [r0, #BOOT_ARGS_PHYSBASE]
 
-    /* Is it bootArgs revision 3? */
-    ldrh    r12, [r0, #BOOT_ARGS_VERSION]
-    cmp     r12, #3
-
-    /* Align the memory size to 1MB for compatibility. */
-    ldreq   r5, [r0, #BOOT_ARGS_MEMSIZE]
-    andeq   r5, r5, #0xFFF000000
-    streq   r5, [r0, #BOOT_ARGS_MEMSIZE]
-
-    /* Load memory size value after fixup. */
+    /*
+     * The window is mapped in 1 MB sections: round memSize down to 1 MB and
+     * store it back so arm_vm_init() uses the same size. A zero size would
+     * never end the mapping loop below.
+     */
     ldr     r12, [r0, #BOOT_ARGS_MEMSIZE]
-    /* DBG bargs_loaded: rows 136..143 */
-    push    {r1, r2, r3, r4, r12}
-    ldr     r1, =(0x88e00000 + 136 * 2304)
-    ldr     r2, =(0x88e00000 + 144 * 2304)
-    mov     r3, #0xFF
-    mov     r12, #0x00
-.Ldbg_bargs_loaded_loop:
-    strb    r3, [r1], #1
-    strb    r12, [r1], #1
-    mov     r4, #0x00
-    strb    r4, [r1], #1
-    cmp     r1, r2
-    blo     .Ldbg_bargs_loaded_loop
-    pop     {r1, r2, r3, r4, r12}
+    mov     r12, r12, lsr #20
+    movs    r12, r12, lsl #20
+L_bad_memsize:
+    beq     L_bad_memsize
+    str     r12, [r0, #BOOT_ARGS_MEMSIZE]
 
-    /* MMU cacheability value. */
-    orr     r5, r4, #0x18
+    /* Clear the L1 table: RAM past the loaded image is not zeroed. */
+    mov     r5, r4
+    add     r7, r4, #0x4000
+    mov     r8, #0
+    mov     r9, #0
+L_clear_l1:
+    stmia   r5!, {r8, r9}
+    cmp     r5, r7
+    blo     L_clear_l1
 
-    /* Now, we have to set our TTB to this value. */
-    mcr     p15, 0, r5, c2, c0, 0
+    /* Section descriptor: cacheable, bufferable, privileged read/write. */
+    mov     r6, #0xE
+    orr     r6, r6, #0x400
 
-    /* Make our section mappings now. */
-    mov     r6, #0xE            /* This is a section descriptor */
-    orr     r6, r6, #0x400      /* Permissions */
-
-    /* Identity map UART for right now */
-    LoadConstantToReg((0x7f600000), r7)
-    mov     r7, r7, lsr#20
-    add     r5, r4, r7, lsl#2
-    mov     r7, r7, lsl#20
-    orr     r8, r7, r6
-    str     r8, [r5]
-
-    mov     r7, pc, lsr#20
-    add     r5, r4, r7, lsl#2   /* Make the TTE offset */
-
-    /* God, I hope we're loaded at the beginning of SDRAM. */
-    mov     r7, r7, lsl#20
-    orr     r8, r7, r6
-
-    /* Store our section mappings. */
-    str     r8, [r5]
-
-    /* Get the physical address... */
+    /* Kernel window. */
     mov     r1, r11
-    add     r5, r4, r10, lsr#18
-map:
-    /* Just map all of SDRAM. */
+    mov     r7, r10, lsr #20
+    add     r5, r4, r7, lsl #2
+    mov     r7, r12
+L_map_window:
     orr     r8, r1, r6
     str     r8, [r5], #4
     add     r1, r1, #_1MB
-    subs    r12, r12, #_1MB
-    bne     map
+    subs    r7, r7, #_1MB
+    bne     L_map_window
 
-    /* DBG pre_mmu_en: rows 152..159 */
-    push    {r1, r2, r3, r4, r12}
-    ldr     r1, =(0x88e00000 + 152 * 2304)
-    ldr     r2, =(0x88e00000 + 160 * 2304)
-    mov     r3, #0xFF
-    mov     r12, #0xFF
-.Ldbg_pre_mmu_en_loop:
-    strb    r3, [r1], #1
-    strb    r12, [r1], #1
-    mov     r4, #0x00
-    strb    r4, [r1], #1
+    /*
+     * Boot framebuffer: identity map the 6 MB from its base, strongly ordered
+     * (it is being scanned out), skipping any section inside the window.
+     */
+    ldr     r1, [r0, #BOOT_ARGS_VIDEO_BASE]
+    movs    r1, r1, lsr #20
+    beq     L_map_code
+    add     r2, r1, #6
+    cmp     r2, #0x1000
+    movhi   r2, #0x1000
+    mov     r3, r10, lsr #20
+    add     r9, r3, r12, lsr #20
+L_map_fb:
+    cmp     r1, r3
+    blo     L_map_fb_store
+    cmp     r1, r9
+    blo     L_map_fb_next
+L_map_fb_store:
+    mov     r8, r1, lsl #20
+    orr     r8, r8, #0x400
+    orr     r8, r8, #0x2
+    str     r8, [r4, r1, lsl #2]
+L_map_fb_next:
+    add     r1, r1, #1
     cmp     r1, r2
-    blo     .Ldbg_pre_mmu_en_loop
-    pop     {r1, r2, r3, r4, r12}
-    /* Start MMU. */
+    blo     L_map_fb
+
+L_map_code:
+    /* Identity map the section this code runs from, and the next one. */
+    mov     r9, pc, lsr #20
+    add     r5, r4, r9, lsl #2
+    mov     r8, r9, lsl #20
+    orr     r8, r8, r6
+    str     r8, [r5]
+    add     r8, r8, #_1MB
+    str     r8, [r5, #4]
+
+    /* TTBR0: inner non-cacheable walks, outer write-back. */
+    dsb     sy
+    orr     r5, r4, #0x18
+    mcr     p15, 0, r5, c2, c0, 0
+    mov     r5, #0
+    mcr     p15, 0, r5, c8, c7, 0
+    dsb     sy
+    isb     sy
+
+    /* Start the MMU. */
     mrc     p15, 0, r3, c1, c0, 0
     orr     r3, r3, #1
     mcr     p15, 0, r3, c1, c0, 0
+    isb     sy
 
-    /*
-     * Hopefully, if we got here, things are looking good and we
-     * are running in VM mode.
-     */
-
-     /*
-      * xxx KASLR: we need to jump to a trampoline.
-      * The address in r3 is relative, we convert it to a KVA and jump.
-      */
+    /* Continue at the virtual address. */
     adr     r3, start_trampoline
     sub     r3, r3, r11
     add     r3, r3, r10
     bx      r3
 start_trampoline:
-    nop     
+    /*
+     * Put back the window entries that the identity sections replaced.
+     * The L1 table is inside the window: write it at its virtual address.
+     */
+    sub     r5, r4, r11
+    add     r5, r5, r10
+    mov     r3, r10, lsr #20
+    add     r2, r3, r12, lsr #20
+    mov     r1, r9
+    add     r8, r9, #2
+L_fix_identity:
+    cmp     r1, r3
+    blo     L_fix_next
+    cmp     r1, r2
+    bhs     L_fix_next
+    sub     r7, r1, r3
+    add     r7, r11, r7, lsl #20
+    orr     r7, r7, r6
+    str     r7, [r5, r1, lsl #2]
+L_fix_next:
+    add     r1, r1, #1
+    cmp     r1, r8
+    blo     L_fix_identity
+    dsb     sy
+    mov     r1, #0
+    mcr     p15, 0, r1, c8, c7, 0
+    mcr     p15, 0, r1, c7, c5, 6       /* branch predictor: code moved */
+    dsb     sy
+    isb     sy
 
-fix_boot_args_hack_for_bootkit:
-    /* Fix up boot-args */
+    /* boot_args becomes a virtual pointer. */
     sub     r0, r0, r11
     add     r0, r0, r10
-    /* DBG post_bargs_va: rows 160..167 */
-    push    {r1, r2, r3, r4, r12}
-    ldr     r1, =(0x88e00000 + 160 * 2304)
-    ldr     r2, =(0x88e00000 + 168 * 2304)
-    mov     r3, #0x00
-    mov     r12, #0xFF
-.Ldbg_post_bargs_va_loop:
-    strb    r3, [r1], #1
-    strb    r12, [r1], #1
-    mov     r4, #0xFF
-    strb    r4, [r1], #1
-    cmp     r1, r2
-    blo     .Ldbg_post_bargs_va_loop
-    pop     {r1, r2, r3, r4, r12}
-
-    /* Goddamn section offset. */
-    ldr     r12, =_sectionOffset
-    mov     sp, #0
-    str     sp, [r12]
 
 #ifdef _ARM_ARCH_7
     /*
@@ -267,20 +254,6 @@ fix_boot_args_hack_for_bootkit:
      */
 
 mmu_initialized:
-    /* DBG mmu_init_lbl: rows 168..175 */
-    push    {r1, r2, r3}
-    ldr     r1, =(0x88e00000 + 168 * 2304)
-    ldr     r2, =(0x88e00000 + 176 * 2304)
-    mov     r3, #0xFF
-    mov     r12, #0x00
-.Ldbg_mmu_init_lbl_loop:
-    strb    r3, [r1], #1
-    strb    r12, [r1], #1
-    mov     r4, #0xFF
-    strb    r4, [r1], #1
-    cmp     r1, r2
-    blo     .Ldbg_mmu_init_lbl_loop
-    pop     {r1, r2, r3}
     ldr     r4, =_sectionOffset
     mov     r5, #0
     str     r5, [r4]
@@ -326,20 +299,9 @@ mmu_initialized:
     /* Set up initial sp. */
     ldr     sp, =_intstack_top
 
-    /* DIAG: RED band (rows 144..151) right before bx lr to arm_init */
-    ldr     r1, =(0x88e00000 + 144 * 2304)
-    ldr     r2, =(0x88e00000 + 152 * 2304)
-    mov     r3, #0x00
-    mov     r4, #0xFF
-.Lred_band_loop:
-    strb    r3, [r1], #1
-    strb    r3, [r1], #1
-    strb    r4, [r1], #1
-    cmp     r1, r2
-    blo     .Lred_band_loop
-
-    /* Boot to ARM init. */
-    bx      lr
+    /* Boot to arm_init(boot_args); it never returns. */
+    ldr     r1, =_arm_init
+    bx      r1
 
 /**
  * sleep_test

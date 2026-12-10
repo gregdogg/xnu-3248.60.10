@@ -43,6 +43,30 @@
 
 int debug_task;
 
+volatile uint8_t *dbg_fb_base;
+uint32_t dbg_fb_stride, dbg_fb_bpp, dbg_fb_width, dbg_fb_height;
+
+/**
+ * dbg_fb_set
+ *
+ * Point the dbg_mark() checkpoints at a framebuffer (base 0 turns them off).
+ * Depth is in bits per pixel; only 16, 24 and 32 are drawn.
+ */
+void dbg_fb_set(uintptr_t base, uint32_t stride, uint32_t width,
+                uint32_t height, uint32_t depth)
+{
+    uint32_t bpp = (depth & 0xFF) / 8;
+
+    dbg_fb_base = NULL;
+    if (!base || bpp < 2 || bpp > 4 || stride < width * bpp)
+        return;
+    dbg_fb_stride = stride;
+    dbg_fb_bpp = bpp;
+    dbg_fb_width = width;
+    dbg_fb_height = height;
+    dbg_fb_base = (volatile uint8_t *)base;
+}
+
 extern uint8_t *irqstack;
 
 extern int disableConsoleOutput, serialmode;
@@ -74,19 +98,13 @@ void arm_init(boot_args * args)
     thread_t thread;
 
     /*
-     * We are in. 
+     * We are in. Boot checkpoints go to the loader's framebuffer, which
+     * locore.s identity-maps until arm_vm_init() replaces its page table.
      */
-    {
-        /* DIAG: solid magenta fill proves this exact build is the one running */
-        volatile uint8_t *fb = (volatile uint8_t *)0x88e00000u;
-        for (uint32_t i = 0; i < 768u * 1280u * 3u; i += 3) { fb[i] = 0xFF; fb[i+1] = 0x00; fb[i+2] = 0xFF; }
-    }
+    dbg_fb_set(args->Video.v_baseAddr, args->Video.v_rowBytes,
+               args->Video.v_width, args->Video.v_height, args->Video.v_depth);
     PE_early_puts("arm_init: starting up\n");
     dbg_mark(1);
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0x88e00000 + 144 * 2304);
-        for (uint32_t i = 0; i < 24 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0x00; fb[i+2] = 0x00; }
-    }
 
     /*
      * arm_init is only called on processor #0, the others will enter using arm_slave_init. 
@@ -147,10 +165,6 @@ void arm_init(boot_args * args)
      */
     PE_early_puts("arm_init: calling PE_init_platform\n");
     PE_init_platform(FALSE, (void *) args);
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0x88e00000 + 168 * 2304);
-        for (uint32_t i = 0; i < 24 * 2304; i += 3) { fb[i] = 0x00; fb[i+1] = 0x00; fb[i+2] = 0xFF; }
-    }
 
     /*
      * Initialize kprintf, but no VM is running yet. 
@@ -172,30 +186,18 @@ void arm_init(boot_args * args)
      */
     arm_vm_init(maxMem, args);
     dbg_mark(8);
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 192 * 2304);
-        for (uint32_t i = 0; i < 24 * 2304; i += 3) { fb[i] = 0x00; fb[i+1] = 0xFF; fb[i+2] = 0x00; }
-    }
 
     /*
      * Kernel early bootstrap. 
      */
     kernel_early_bootstrap();
     dbg_mark(9);
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 216 * 2304);
-        for (uint32_t i = 0; i < 24 * 2304; i += 3) { fb[i] = 0x00; fb[i+1] = 0xFF; fb[i+2] = 0xFF; }
-    }
 
     /*
      * PE platform init. 
      */
     PE_init_platform(TRUE, (void *) args);
     dbg_mark(10);
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 240 * 2304);
-        for (uint32_t i = 0; i < 24 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0xFF; fb[i+2] = 0x00; }
-    }
 
     /*
      * Enable I+D cache. 
@@ -207,10 +209,6 @@ void arm_init(boot_args * args)
     } else {
         kprintf("cache: initializing i+dcache ... ");
         cache_initialize();
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 252 * 2304);
-        for (uint32_t i = 0; i < 8 * 2304; i += 3) { fb[i] = 0x00; fb[i+1] = 0xFF; fb[i+2] = 0x00; }
-    }
         kprintf("done\n");
     }
 
@@ -240,42 +238,22 @@ void arm_init(boot_args * args)
     thread->kernel_stack = (vm_offset_t)irqstack;
     timer_start(&thread->system_timer, mach_absolute_time());
     dbg_mark(12);
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 260 * 2304);
-        for (uint32_t i = 0; i < 8 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0x00; fb[i+2] = 0x00; }
-    }
 
     /*
      * Processor identification.
      */
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 272 * 2304);
-        for (uint32_t i = 0; i < 12 * 2304; i += 3) { fb[i] = 0x00; fb[i+1] = 0x80; fb[i+2] = 0xFF; }
-    }
     arm_processor_identify();
     dbg_mark(13);
 
     /*
      * VFP/float initialization. 
      */
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 284 * 2304);
-        for (uint32_t i = 0; i < 12 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0x80; fb[i+2] = 0x00; }
-    }
     init_vfp();
     dbg_mark(14);
 
     /*
      * Machine startup. 
      */
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 296 * 2304);
-        for (uint32_t i = 0; i < 12 * 2304; i += 3) { fb[i] = 0x80; fb[i+1] = 0x00; fb[i+2] = 0xFF; }
-    }
-    {
-        volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 308 * 2304);
-        for (uint32_t i = 0; i < 8 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0xFF; fb[i+2] = 0xFF; }
-    }
     dbg_mark(15);
     machine_startup();
 

@@ -164,6 +164,7 @@ int main(int argc, char **argv)
     DECLARE("BOOT_ARGS_MEMSIZE", offsetof(boot_args *, memSize));
     DECLARE("BOOT_ARGS_TOP_OF_KERNEL", offsetof(boot_args *, topOfKernelData));
     DECLARE("BOOT_ARGS_DEVICETREEP", offsetof(boot_args *, deviceTreeP));
+    DECLARE("BOOT_ARGS_VIDEO_BASE", offsetof(boot_args *, Video.v_baseAddr));
 
     /*
      * The use of this field is somewhat at variance with the alias.

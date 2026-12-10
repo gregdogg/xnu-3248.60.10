@@ -39,6 +39,29 @@ const char * gIOKernelConfigTables =
 "     'IOProviderClass' = IOPlatformExpertDevice;"
 "     'IOProbeScore'    = 0:32;"
 "   }"
+#if defined(__arm__)
+/*
+ * Built-in ARM platform drivers (iokit/Drivers/KernelBuiltIn/ARM). There are
+ * no platform kexts, so they match from here: AppleARMPE on the device tree
+ * root, AppleARMIO on /arm-io, AppleARMCPU on each device_type "cpu" node.
+ */
+"   ,"
+"   {"
+"     'IOClass'         = AppleARMPE;"
+"     'IOProviderClass' = IOPlatformExpertDevice;"
+"     'IOProbeScore'    = 10000:32;"
+"   },"
+"   {"
+"     'IOClass'         = AppleARMIO;"
+"     'IOProviderClass' = IOPlatformDevice;"
+"     'IONameMatch'     = 'arm-io';"
+"   },"
+"   {"
+"     'IOClass'         = AppleARMCPU;"
+"     'IOProviderClass' = IOPlatformDevice;"
+"     'IONameMatch'     = 'cpu';"
+"   }"
+#endif
 ")";
 
 /* This stuff is no longer used at all but was exported in prior

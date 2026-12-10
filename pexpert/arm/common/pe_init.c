@@ -147,10 +147,6 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
         unsigned int size;
 
         pe_initialized = 1;
-        {
-            volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 240 * 2304);
-            for (uint32_t i = 0; i < 12 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0xFF; fb[i+2] = 0x00; }
-        }
 
         kprintf("PE_init_platform: It sure is great to get out of that bag.\n");
         PE_init_SocSupport();
@@ -188,15 +184,7 @@ void PE_init_platform(boolean_t vm_initialized, void *_args)
             }
         }
 
-        {
-            volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 256 * 2304);
-            for (uint32_t i = 0; i < 8 * 2304; i += 3) { fb[i] = 0xFF; fb[i+1] = 0xFF; fb[i+2] = 0xFF; }
-        }
         pe_arm_init_interrupts(NULL);
-        {
-            volatile uint8_t *fb = (volatile uint8_t *)(0xF8E00000u + 264 * 2304);
-            for (uint32_t i = 0; i < 8 * 2304; i += 3) { fb[i] = 0x00; fb[i+1] = 0xFF; fb[i+2] = 0x00; }
-        }
     }
 }
 

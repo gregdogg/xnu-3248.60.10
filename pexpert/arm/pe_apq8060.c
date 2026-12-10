@@ -59,6 +59,20 @@
 
 #if defined(BOARD_CONFIG_MSM8960_TOUCHPAD)
 
+/*
+ * Qualcomm MSM8960 (Krait) board support, as on the Samsung SGH-I747M (d2can).
+ *
+ *  - Timebase: the KPSS DGT counter, free running at 27 MHz / 4 = 6.75 MHz,
+ *    extended to 64 bits in software (it wraps every 636 s).
+ *  - Tick: the KPSS GPT, 32768 Hz sleep clock, periodic with clear-on-match,
+ *    interrupt ID 18 (PPI 2) on the QGIC, as Linux msm_timer uses it.
+ *  - Console: the framebuffer the loader leaves scanning out (MDP4 DMA_P),
+ *    passed in boot_args Video, plus a RAM log ring that survives a reset.
+ *  - Reset: KPSS watchdog 0 bite.
+ *
+ * There is no UART on this phone, so uart_putc only logs and draws.
+ */
+
 #include <mach/mach_types.h>
 #include <kern/clock.h>           /* clock_sec_t for IOPlatformExpert.h */
 
@@ -73,156 +87,176 @@
 #include <vm/pmap.h>
 #include <arm/pmap.h>
 
-/*
- * This is board specific stuff.
- */
-
 #include "pe_apq8060.h"
 
-#define KPRINTF_PREFIX  "PE_APQ8060: "
+#define KPRINTF_PREFIX  "PE_MSM8960: "
 
-#define HwReg(x) *((volatile unsigned long*)(x))
+#define HwReg(x) *((volatile uint32_t *)(x))
 
-#define TOUCHPAD_FB_PHYS    0x88e00000u
-#define TOUCHPAD_FB_WIDTH   768u
-#define TOUCHPAD_FB_HEIGHT  1280u
-#define TOUCHPAD_FB_STRIDE  (TOUCHPAD_FB_WIDTH * 3u)
-#define TOUCHPAD_FB_BYTES   (TOUCHPAD_FB_STRIDE * TOUCHPAD_FB_HEIGHT)
+#define DGT_HZ              6750000u    /* DGT_CLK_CTL = 3: 27 MHz PXO / 4 */
+#define DGT_CLK_DIV_4       3u
+#define GPT_HZ              32768u
+#define TICK_HZ             100u
+#define GPT_TICK            ((GPT_HZ + TICK_HZ / 2) / TICK_HZ)
+#define INT_GPT_EXP         (GIC_PPI_START + 2)     /* ID 18 */
+#define GIC_SPURIOUS        1020u
 
-static inline int touchpad_cpu_ttb_active(void)
-{
-    uint32_t ttbcr;
-    __asm__ volatile("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
-    return (ttbcr & 7) == 2;
-}
-
-/* Static 3MB section map (0xF8E00000 -> 0x88E00000) created in arm_vm_init() */
-#define TOUCHPAD_FB_STATIC_VA   0xF8E00000u
-
-static uintptr_t touchpad_fb_map(void)
-{
-    if (!touchpad_cpu_ttb_active())
-        return TOUCHPAD_FB_PHYS;    /* trampoline identity map still live */
-    return TOUCHPAD_FB_STATIC_VA;
-}
-
-static void touchpad_band(uint32_t row, uint32_t rows, uint8_t b, uint8_t g, uint8_t r)
-{
-    volatile uint8_t *fb = (volatile uint8_t *)touchpad_fb_map();
-    if (!fb)
-        return;
-    for (uint32_t y = row; y < row + rows; y++) {
-        volatile uint8_t *p = fb + y * TOUCHPAD_FB_STRIDE;
-        for (uint32_t x = 0; x < TOUCHPAD_FB_WIDTH; x++, p += 3) {
-            p[0] = b; p[1] = g; p[2] = r;
-        }
-    }
-}
+/* KPSS watchdog 0, in the same 4 KB block as the timers. */
+#define WDT0_RST            0x38
+#define WDT0_EN             0x40
+#define WDT0_BARK_TIME      0x4C
+#define WDT0_BITE_TIME      0x5C
 
 extern void rtclock_intr(arm_saved_state_t * regs);
 extern void irq_iokit_dispatch(uint32_t irq);   /* osfmk/arm/trap.c */
 extern void rtc_configure(uint64_t hz);
+extern void dbg_fb_set(uintptr_t base, uint32_t stride, uint32_t width,
+                       uint32_t height, uint32_t depth);
+extern void vcputc(int l, int u, int c);
 
-#define uart_base   gTouchPadUartBase
-vm_offset_t gTouchPadUartBase;
-vm_offset_t gTouchPadClockGateBase;
-vm_offset_t gTouchPadPmgrBase;
 vm_offset_t gTouchpadqGICCPUBase;
 vm_offset_t gTouchPadqGICDistributerBase;
 vm_offset_t gTouchPadTimerBase;
 
-static uint64_t clock_decrementer = 0;
+/*
+ * RAM log: the same layout as the m0xnu shim's exy_log, so the same tools
+ * read it from a RAM dump after a watchdog reset. The loader reports its
+ * physical address (symbol _msm_log).
+ */
+#define MSM_LOG_MAGIC   0x474f4c58u     /* "XLOG" */
+#define MSM_LOG_SIZE    0x40000u
+struct {
+    uint32_t magic, pos;
+    char buf[MSM_LOG_SIZE];
+} msm_log __attribute__((aligned(64)));
+
 static boolean_t clock_initialized = FALSE;
-static boolean_t clock_had_irq = FALSE;
-static uint64_t clock_absolute_time = 0;
 
-static void timer_configure(void)
+/* Interrupts off around the 64-bit timebase update; returns the old CPSR. */
+static inline uint32_t msm_irq_save(void)
 {
-    /*
-     * DUMMY DUMMY
-     */
-    uint64_t hz = 67500 * 4;
-    gPEClockFrequencyInfo.timebase_frequency_hz = hz;
-
-    clock_decrementer = 1000;
-    kprintf(KPRINTF_PREFIX "decrementer frequency = %llu\n", clock_decrementer);
-
-    rtc_configure(hz);
-    return;
+    uint32_t cpsr;
+    __asm__ volatile("mrs %0, cpsr\n\tcpsid if" : "=r"(cpsr) :: "memory");
+    return cpsr;
 }
 
-void TouchPad_putc(int c)
+static inline void msm_irq_restore(uint32_t cpsr)
 {
-    return;
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(cpsr) : "memory");
 }
 
-int TouchPad_getc(void)
+/* --- Timebase (DGT) ------------------------------------------------------ */
+
+static uint32_t dgt_last, dgt_high;
+
+uint64_t TouchPad_get_timebase(void)
 {
-    return 'A';
+    uint32_t cpsr, now;
+    uint64_t v;
+
+    if (!clock_initialized)
+        return 0;
+
+    cpsr = msm_irq_save();
+    now = HwReg(gTouchPadTimerBase + DGT_COUNT_VAL);
+    if (now < dgt_last)
+        dgt_high++;
+    dgt_last = now;
+    v = ((uint64_t)dgt_high << 32) | now;
+    msm_irq_restore(cpsr);
+    return v;
 }
 
-void TouchPad_uart_init(void)
-{
-    gTouchPadqGICDistributerBase = ml_io_map(MSM_GIC_DIST_BASE, PAGE_SIZE);
-    gTouchpadqGICCPUBase = ml_io_map(MSM_GIC_CPU_BASE, PAGE_SIZE);
+/* --- Tick (GPT) ---------------------------------------------------------- */
 
-    gTouchPadTimerBase = ml_io_map(MSM_TMR_BASE, PAGE_SIZE);
-    touchpad_band(360, 8, 0xFF, 0xFF, 0xFF);    /* DIAG: uart_init mapped GIC/timer bases: white */
-    return;
+uint64_t TouchPad_timer_value(void)
+{
+    if (!gTouchPadTimerBase)
+        return 0;
+    return HwReg(gTouchPadTimerBase + GPT_COUNT_VAL);
 }
 
+void TouchPad_timer_enabled(int enable)
+{
+    if (!gTouchPadTimerBase)
+        return;
+    HwReg(gTouchPadTimerBase + GPT_ENABLE) = 0;
+    if (enable) {
+        HwReg(gTouchPadTimerBase + GPT_CLEAR) = 1;
+        HwReg(gTouchPadTimerBase + GPT_MATCH_VAL) = GPT_TICK;
+        HwReg(gTouchPadTimerBase + GPT_ENABLE) =
+            GPT_ENABLE_EN | GPT_ENABLE_CLR_ON_MATCH_EN;
+    }
+}
 
-/* Intialize distributor */
+void TouchPad_timebase_init(void)
+{
+    uint32_t a, b, spins;
+
+    gPEClockFrequencyInfo.timebase_frequency_hz = DGT_HZ;
+    rtc_configure(DGT_HZ);
+
+    /* DGT: free running, no clear-on-match. */
+    HwReg(gTouchPadTimerBase + DGT_ENABLE) = 0;
+    HwReg(gTouchPadTimerBase + DGT_CLK_CTL) = DGT_CLK_DIV_4;
+    HwReg(gTouchPadTimerBase + DGT_CLEAR) = 1;
+    HwReg(gTouchPadTimerBase + DGT_ENABLE) = DGT_ENABLE_EN;
+
+    dgt_last = HwReg(gTouchPadTimerBase + DGT_COUNT_VAL);
+    dgt_high = 0;
+    clock_initialized = TRUE;
+
+    /* A stopped timebase hangs the first delay(): say so on the console. */
+    a = HwReg(gTouchPadTimerBase + DGT_COUNT_VAL);
+    for (spins = 0, b = a; b == a && spins < 10000000u; spins++)
+        b = HwReg(gTouchPadTimerBase + DGT_COUNT_VAL);
+    if (b == a)
+        kprintf(KPRINTF_PREFIX "DGT counter at %p is not counting\n",
+                (void *)(gTouchPadTimerBase + DGT_COUNT_VAL));
+
+    /* Periodic tick; the interrupt is delivered once interrupts are enabled. */
+    TouchPad_timer_enabled(TRUE);
+    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_ENABLE_SET + (INT_GPT_EXP / 32) * 4) =
+        1u << (INT_GPT_EXP % 32);
+
+    kprintf(KPRINTF_PREFIX "timebase %u Hz (DGT), tick %u Hz (GPT, irq %u)\n",
+            DGT_HZ, TICK_HZ, INT_GPT_EXP);
+}
+
+/* --- Interrupts (QGIC) --------------------------------------------------- */
+
 static void qgic_dist_init(void)
 {
-    uint32_t i;
-    uint32_t num_irq = 0;
-    uint32_t cpumask = 1;
+    vm_offset_t d = gTouchPadqGICDistributerBase;
+    uint32_t i, num_irq, cpumask = 0x01010101u;
 
-    cpumask |= cpumask << 8;
-    cpumask |= cpumask << 16;
+    HwReg(d + GIC_DIST_CTRL) = 0;
 
-    /* Disabling GIC */
-    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_CTRL) = 0;
+    num_irq = ((HwReg(d + GIC_DIST_CTR) & 0x1f) + 1) * 32;
 
-    /*
-     * Find out how many interrupts are supported.
-     */
-    num_irq = HwReg(gTouchPadqGICDistributerBase + GIC_DIST_CTR) & 0x1f;
-    num_irq = (num_irq + 1) * 32;
+    /* SPIs edge triggered (2 config bits each, 16 per word), PPIs too. */
+    for (i = 32; i < num_irq; i += 16)
+        HwReg(d + GIC_DIST_CONFIG + i / 4) = 0xffffffff;
+    HwReg(d + GIC_DIST_CONFIG + 4) = 0xffffffff;
 
-    /* Set each interrupt line to use N-N software model
-     * and edge sensitive, active high
-     */
-    for (i=32; i < num_irq; i += 16)
-        HwReg(gTouchPadqGICDistributerBase + GIC_DIST_CONFIG + i * 4/16) = 0xffffffff;
-
-    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_CONFIG + 4) = 0xffffffff;
-
-    /* Set up interrupts for this CPU */
+    /* Every SPI to CPU 0. */
     for (i = 32; i < num_irq; i += 4)
-        HwReg(gTouchPadqGICDistributerBase + GIC_DIST_TARGET + i * 4 / 4) = cpumask;
+        HwReg(d + GIC_DIST_TARGET + i) = cpumask;
 
-    /* Set priority of all interrupts*/
+    /* One priority for everything. */
+    for (i = 0; i < num_irq; i += 4)
+        HwReg(d + GIC_DIST_PRI + i) = 0xa0a0a0a0;
 
-    /*
-     * In bootloader we dont care about priority so
-     * setting up equal priorities for all
-     */
-    for (i=0; i < num_irq; i += 4)
-        HwReg(gTouchPadqGICDistributerBase + GIC_DIST_PRI) = 0xa0a0a0a0;
+    /* All off and not pending, then SGIs on. */
+    for (i = 0; i < num_irq; i += 32) {
+        HwReg(d + GIC_DIST_ENABLE_CLEAR + i / 8) = 0xffffffff;
+        HwReg(d + GIC_DIST_PENDING_CLEAR + i / 8) = 0xffffffff;
+    }
+    HwReg(d + GIC_DIST_ENABLE_SET) = 0xffff;
 
-    /* Disabling interrupts*/
-    for (i=0; i < num_irq; i += 32)
-        HwReg(gTouchPadqGICDistributerBase + GIC_DIST_ENABLE_CLEAR + i * 4/32) = 0xffffffff;
-
-    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_ENABLE_SET) = 0xffff;
-
-    /*Enabling GIC*/
-    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_CTRL) = 0x1;
+    HwReg(d + GIC_DIST_CTRL) = 0x1;
 }
 
-/* Intialize cpu specific controller */
 static void qgic_cpu_init(void)
 {
     HwReg(gTouchpadqGICCPUBase + GIC_CPU_PRIMASK) = 0xf0;
@@ -231,214 +265,143 @@ static void qgic_cpu_init(void)
 
 void TouchPad_interrupt_init(void)
 {
-    touchpad_band(368, 8, 0xFF, 0x00, 0x00);    /* DIAG: interrupt_init entry: blue */
     assert(gTouchPadqGICDistributerBase && gTouchpadqGICCPUBase);
-
-    /* Initialize qGIC. */
     qgic_dist_init();
-    touchpad_band(376, 8, 0x00, 0xFF, 0x00);    /* DIAG: qgic_dist_init done: green */
     qgic_cpu_init();
-    touchpad_band(384, 8, 0x00, 0xFF, 0xFF);    /* DIAG: qgic_cpu_init done: yellow */
-
-    return;
-}
-
-uint64_t TouchPad_timer_value(void);
-void TouchPad_timer_enabled(int enable);
-
-void TouchPad_timebase_init(void)
-{
-    touchpad_band(392, 8, 0xFF, 0x00, 0xFF);    /* DIAG: timebase_init entry: magenta */
-    /* Set Rtclock stuff. */
-    timer_configure();
-
-    /* Disable timer. */
-    TouchPad_timer_enabled(FALSE);
-
-    /* Unmask interrupt. */
-    uint32_t reg = GIC_DIST_ENABLE_SET + (INT_DEBUG_TIMER_EXP/32)*4;
-    uint32_t bit = 1 << (INT_DEBUG_TIMER_EXP & 31);
-    HwReg(gTouchPadqGICDistributerBase + reg) = (bit);
-
-    /* Enable interrupts. */
-    ml_set_interrupts_enabled(TRUE);
-
-    /* ARM timer. */
-    TouchPad_timer_enabled(TRUE);
-
-    /* Wait for pong. */
-    clock_initialized = TRUE;
-    touchpad_band(400, 8, 0xFF, 0xFF, 0x00);    /* DIAG: reached IRQ wait loop: cyan */
-    {
-        /* DIAG: bounded wait so a missing timer IRQ can't hang forever */
-        volatile uint32_t spins = 0;
-        while (!clock_had_irq && spins < 50000000u) {
-            barrier();
-            spins++;
-        }
-    }
-    if (clock_had_irq)
-        touchpad_band(408, 8, 0x00, 0xFF, 0x00);    /* DIAG: timer IRQ arrived: green */
-    else
-        touchpad_band(408, 8, 0x00, 0x00, 0xFF);    /* DIAG: no timer IRQ: red */
-
-    return;
 }
 
 void TouchPad_handle_interrupt(void *context)
 {
-    uint32_t irq_no = HwReg(gTouchpadqGICCPUBase + GIC_CPU_INTACK);
-    if(irq_no > NR_IRQS) {
-        kprintf(KPRINTF_PREFIX "Got a bogus IRQ?");
-        return;
-    }
+    uint32_t iar = HwReg(gTouchpadqGICCPUBase + GIC_CPU_INTACK);
+    uint32_t irq_no = iar & 0x3ff;
 
-    /* Timer interrupt? */
-    if(irq_no == INT_DEBUG_TIMER_EXP) {
-        TouchPad_timer_enabled(FALSE);
-        clock_absolute_time += (clock_decrementer - (int64_t) TouchPad_timer_value());
+    if (irq_no >= GIC_SPURIOUS)
+        return;
+
+    if (irq_no == INT_GPT_EXP) {
+        /* Pet the watchdog in case the loader left it running. */
+        HwReg(gTouchPadTimerBase + WDT0_RST) = 1;
+        (void) TouchPad_get_timebase();         /* keeps the DGT wrap count */
         rtclock_intr((arm_saved_state_t *) context);
-        TouchPad_timer_enabled(TRUE);
-        clock_had_irq = TRUE;
-    } else {
+    } else if (irq_no >= GIC_PPI_START) {
         irq_iokit_dispatch(irq_no);
     }
+    /* SGIs (IPIs): uniprocessor, nothing to do. */
 
-    /* EOI. */
-    HwReg(gTouchpadqGICCPUBase + GIC_CPU_EOI) = irq_no;
-    return;
+    HwReg(gTouchpadqGICCPUBase + GIC_CPU_EOI) = iar;
 }
 
-uint64_t TouchPad_get_timebase(void)
+/* --- Console ------------------------------------------------------------- */
+
+static void msm_log_putc(char c)
 {
-    uint32_t timestamp;
+    uint32_t p = msm_log.pos;
 
-    if (!clock_initialized)
-        return 0;
-
-    timestamp = TouchPad_timer_value();
-
-    if (timestamp) {
-        uint64_t v = clock_absolute_time;
-        v += (uint64_t) (((uint64_t) clock_decrementer) - (uint64_t) (timestamp));
-        return v;
-    } else {
-        clock_absolute_time += clock_decrementer;
-        return clock_absolute_time;
-    }
+    msm_log.buf[p % MSM_LOG_SIZE] = c;
+    msm_log.pos = p + 1;
+    msm_log.magic = MSM_LOG_MAGIC;
 }
 
-uint64_t TouchPad_timer_value(void)
+/* Clean the log to RAM, so a RAM dump after a watchdog reset can read it. */
+static void msm_log_flush(void)
 {
-    /* Don't bother. HwReg(gTouchPadTimerBase + DGT_COUNT_VAL).. */
-    uint64_t ret = 0;
-    return ret;
+    uintptr_t p = (uintptr_t)&msm_log, end = p + sizeof(msm_log);
+
+    for (p &= ~31u; p < end; p += 32)
+        __asm__ volatile("mcr p15, 0, %0, c7, c10, 1" :: "r"(p) : "memory");
+    __asm__ volatile("dsb" ::: "memory");
 }
 
-void TouchPad_timer_enabled(int enable)
+void TouchPad_putc(char c)
 {
-    if(enable) {
-        HwReg(gTouchPadTimerBase + DGT_MATCH_VAL) = clock_decrementer;
-        HwReg(gTouchPadTimerBase + DGT_CLEAR) = 0;
-        HwReg(gTouchPadTimerBase + DGT_ENABLE) = DGT_ENABLE_EN | DGT_ENABLE_CLR_ON_MATCH_EN;
-    } else {
-        HwReg(gTouchPadTimerBase + DGT_ENABLE) = 0;
-        barrier();
-        HwReg(gTouchPadTimerBase + DGT_CLEAR) = 0;
-        barrier();
-    }
-    return;
-}
-
-/*
- * Stub for printing out to framebuffer.
- */
-void vcputc(__unused int l, __unused int u, int c);
-
-static void _fb_draw_raw_char(int c)
-{
-    static uint32_t col = 0;
-    static uint32_t row = 160;
-    uintptr_t base = PE_state.video.v_baseAddr ? PE_state.video.v_baseAddr : 0x88e00000U;
-    volatile uint8_t *fb = (volatile uint8_t *)base;
-
-    if (c == '\r') { col = 0; return; }
-    if (c == '\n') {
-        col = 0;
-        row++;
-        if (row * 8 + 8 > 1280) row = 160;
-        return;
-    }
-    if ((unsigned char)c < 0x20 || (unsigned char)c > 0x7E) return;
-
-    for (uint32_t dy = 0; dy < 7; dy++) {
-        for (uint32_t dx = 0; dx < 5; dx++) {
-            uint32_t px = col * 8 + dx;
-            uint32_t py = row * 8 + dy;
-            if (px < 768 && py < 1280) {
-                volatile uint8_t *p = fb + py * 2304 + px * 3;
-                p[0] = 0xFF;
-                p[1] = 0xFF;
-                p[2] = 0xFF;
-            }
-        }
-    }
-    col++;
-    if (col * 8 + 8 > 768) {
-        col = 0;
-        row++;
-        if (row * 8 + 8 > 1280) row = 160;
-    }
-}
-
-void _fb_putc(int c)
-{
-    _fb_draw_raw_char(c);
-    if (c == '\n') {
+    msm_log_putc(c);
+    if (c == '\n')
         vcputc(0, 0, '\r');
-    }
     vcputc(0, 0, c);
 }
 
+int TouchPad_getc(void)
+{
+    return -1;          /* no UART */
+}
+
+void TouchPad_uart_init(void)
+{
+    gTouchPadqGICDistributerBase = ml_io_map(MSM_GIC_DIST_BASE, PAGE_SIZE);
+    gTouchpadqGICCPUBase = ml_io_map(MSM_GIC_CPU_BASE, PAGE_SIZE);
+    gTouchPadTimerBase = ml_io_map(MSM_TMR_BASE, PAGE_SIZE);
+}
+
+/*
+ * The loader passes the framebuffer it leaves scanning out (MDP4 DMA_P on
+ * d2can) as a physical address in boot_args Video; map it uncached, since
+ * the display controller reads RAM directly.
+ */
 void TouchPad_framebuffer_init(void)
 {
     char tempbuf[16];
-    PE_state.video.v_baseAddr = (unsigned long)touchpad_fb_map();
-    PE_state.video.v_rowBytes = TOUCHPAD_FB_STRIDE;
-    PE_state.video.v_width    = TOUCHPAD_FB_WIDTH;
-    PE_state.video.v_height   = TOUCHPAD_FB_HEIGHT;
-    PE_state.video.v_depth    = 24;
+    vm_offset_t pa = PE_state.video.v_baseAddr, va;
+    uint32_t depth = PE_state.video.v_depth & 0xFF;
+    vm_size_t size = (vm_size_t)PE_state.video.v_rowBytes * PE_state.video.v_height;
 
-    /* Band 3 (rows 48..71): YELLOW on entry to TouchPad_framebuffer_init() */
-    touchpad_band(48, 24, 0x00, 0xFF, 0xFF);
-    kprintf(KPRINTF_PREFIX "framebuffer initialized\n");
-
-    /*
-     * Enable early framebuffer.
-     */
-    if (PE_parse_boot_argn("-early-fb-debug", tempbuf, sizeof(tempbuf))) {
-        initialize_screen((void *) &PE_state.video, kPEAcquireScreen);
+    if (!pa || !size || (depth != 16 && depth != 32) ||
+        PE_state.video.v_rowBytes < PE_state.video.v_width * (depth / 8)) {
+        kprintf(KPRINTF_PREFIX "no usable boot framebuffer (base 0x%lx depth %u)\n",
+                (unsigned long)pa, depth);
+        PE_state.video.v_baseAddr = 0;
+        PE_state.video.v_depth = 0;
+        return;
     }
 
-    if (PE_parse_boot_argn("-graphics-mode", tempbuf, sizeof(tempbuf))) {
+    va = ml_io_map(trunc_page(pa), round_page(size + (pa & PAGE_MASK)));
+    va += pa & PAGE_MASK;
+    PE_state.video.v_baseAddr = va;
+    PE_state.video.v_depth = depth;
+
+    dbg_fb_set(va, PE_state.video.v_rowBytes, PE_state.video.v_width,
+               PE_state.video.v_height, depth);
+
+    if (PE_parse_boot_argn("-graphics-mode", tempbuf, sizeof(tempbuf)))
         initialize_screen((void *) &PE_state.video, kPEGraphicsMode);
-    } else {
+    else
         initialize_screen((void *) &PE_state.video, kPETextMode);
-    }
-    return;
+
+    kprintf(KPRINTF_PREFIX "framebuffer %lux%lu %u bpp, PA 0x%lx -> VA 0x%lx\n",
+            PE_state.video.v_width, PE_state.video.v_height, depth,
+            (unsigned long)pa, (unsigned long)va);
 }
 
-int TouchPad_halt_restart(__unused unsigned int type)
+/* --- Reset --------------------------------------------------------------- */
+
+int TouchPad_halt_restart(unsigned int type)
 {
-    return 0;
+    switch (type) {
+    case kPEHaltCPU:
+    case kPERestartCPU:
+    case kPEUPSDelayHaltCPU:
+    case kPEPanicRestartCPU:
+        break;
+    default:
+        return 0;
+    }
+
+    /* There is no PMIC driver to power off: halt resets too, like the shim. */
+    msm_log_flush();
+    if (gTouchPadTimerBase) {
+        HwReg(gTouchPadTimerBase + WDT0_EN) = 0;
+        HwReg(gTouchPadTimerBase + WDT0_RST) = 1;
+        HwReg(gTouchPadTimerBase + WDT0_BARK_TIME) = 0x100;
+        HwReg(gTouchPadTimerBase + WDT0_BITE_TIME) = 0x200;
+        HwReg(gTouchPadTimerBase + WDT0_EN) = 1;
+    }
+    for (;;)
+        __asm__ volatile("wfi");
 }
 
 void PE_init_SocSupport_TouchPad(void)
 {
-    if (touchpad_cpu_ttb_active())
-        touchpad_band(252, 12, 0xFF, 0x00, 0xFF);
     gPESocDispatch.uart_getc = TouchPad_getc;
-    gPESocDispatch.uart_putc = _fb_putc;
+    gPESocDispatch.uart_putc = TouchPad_putc;
     gPESocDispatch.uart_init = TouchPad_uart_init;
 
     gPESocDispatch.interrupt_init = TouchPad_interrupt_init;
@@ -453,22 +416,18 @@ void PE_init_SocSupport_TouchPad(void)
 
     gPESocDispatch.framebuffer_init = TouchPad_framebuffer_init;
 
-    if (touchpad_cpu_ttb_active())
-        touchpad_band(240, 8, 0xFF, 0xFF, 0x00);
-    TouchPad_framebuffer_init();
-    if (touchpad_cpu_ttb_active())
-        touchpad_band(248, 8, 0xFF, 0x00, 0xFF);
     TouchPad_uart_init();
+    TouchPad_framebuffer_init();
 
     PE_halt_restart = TouchPad_halt_restart;
-    PE_kputc = _fb_putc;
+    PE_kputc = TouchPad_putc;
     extern boolean_t disableConsoleOutput;
     disableConsoleOutput = FALSE;
 }
 
 void PE_init_SocSupport_stub(void)
 {
-    PE_early_puts("PE_init_SocSupport: Initializing for Qualcomm APQ8060\n");
+    PE_early_puts("PE_init_SocSupport: Initializing for Qualcomm MSM8960\n");
     PE_init_SocSupport_TouchPad();
 }
 
