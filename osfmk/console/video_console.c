@@ -1342,7 +1342,7 @@ vcputc(__unused int l, __unused int u, int c)
  */
 static unsigned char vc_color_index_table[33] = 
 	{  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	   1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2 };
+	   1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 3, 0, 2 };	/* 24: 32's colours */
 
 static uint32_t vc_colors[8][4] = {
 	{ 0xFFFFFFFF, 0x00000000, 0x00000000, 0x00000000 },	/* black */
@@ -1445,6 +1445,18 @@ vc_clear_screen(unsigned int xx, unsigned int yy, unsigned int scrreg_top,
 		break;
 	}
 
+	if (vinfo.v_depth == 24) {
+		/* Packed 3-byte pixels: repeat the colour every 3 bytes. */
+		unsigned char b0 = vc_color_back, b1 = vc_color_back >> 8, b2 = vc_color_back >> 16;
+		for (row = p ; row < endp ; row += rowlongs) {
+			unsigned char *q = (unsigned char *)row;
+			for (col = 0; col < rowline * 4 - 2; col += 3) {
+				q[col] = b0; q[col + 1] = b1; q[col + 2] = b2;
+			}
+		}
+		return;
+	}
+
 	for (row = p ; row < endp ; row += rowlongs) {
 		for (col = 0; col < rowline; col++) 
 			*(row+col) = vc_color_back;
@@ -1476,6 +1488,7 @@ vc_render_char(unsigned char ch, unsigned char *renderptr, short newdepth)
 				*current.shortptr++ = (*theChar & mask) ? 0xFFFF : 0;
 				break;
 
+			case 24:	/* rendered as 32-bit masks, packed when painted */
 			case 30: 
 			case 32: 
 				*current.longptr++ = (*theChar & mask) ? 0xFFFFFFFF : 0;
@@ -1659,6 +1672,52 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
 
 }
 
+/* Packed 24 bpp (3 bytes per pixel, low byte first), from 32-bit masks. */
+static void
+vc_paint_char_24(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+		 unsigned char ch_previous, int attrs_previous)
+{
+	uint32_t *theChar;
+	uint32_t *theCharPrevious;
+	unsigned char *where;
+	int i;
+
+	if (vc_rendered_font) {
+		theChar = (uint32_t*)(vc_rendered_font + (ch * vc_rendered_char_size));
+		theCharPrevious = (uint32_t*)(vc_rendered_font + (ch_previous * vc_rendered_char_size));
+	} else {
+		vc_render_char(ch, vc_rendered_char, 32);
+		theChar = (uint32_t*)(vc_rendered_char);
+		theCharPrevious = NULL;
+	}
+	if (!ch_previous || attrs || attrs_previous)
+		theCharPrevious = NULL;
+	where = (unsigned char *)(vinfo.v_baseaddr +
+				  (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+				  (xx * ISO_CHAR_WIDTH * 3));
+
+	for (i = 0; i < ISO_CHAR_HEIGHT; i++) {
+		unsigned char *store = where;
+		uint32_t lastpixel = 0;
+		int x;
+		for (x = 0; x < 8; x++, store += 3) {
+			uint32_t val = *theChar++, save = val;
+			if (theCharPrevious && val == *theCharPrevious++)
+				continue;
+			if (attrs & ATTR_BOLD) {
+				if (lastpixel && !save)
+					val = 0xFFFFFFFF;
+			}
+			if (attrs & ATTR_REVERSE) val = ~val;
+			if ((attrs & ATTR_UNDER) && i == ISO_CHAR_HEIGHT-1) val = ~val;
+			val = (vc_color_back & ~val) | (vc_color_fore & val);
+			store[0] = val; store[1] = val >> 8; store[2] = val >> 16;
+			lastpixel = save;
+		}
+		where += vinfo.v_rowbytes;
+	}
+}
+
 static void
 vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
 	      unsigned char ch_previous, int attrs_previous)
@@ -1672,6 +1731,10 @@ vc_paint_char(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
 		break;
 	case 16:
 		vc_paint_char_16(xx, yy, ch, attrs, ch_previous,
+				 attrs_previous);
+		break;
+	case 24:
+		vc_paint_char_24(xx, yy, ch, attrs, ch_previous,
 				 attrs_previous);
 		break;
 	case 30:
@@ -1720,7 +1783,7 @@ vc_render_font(short newdepth)
 	}
 
 	if (newdepth) {
-		rendered_char_size = ISO_CHAR_HEIGHT * (((newdepth + 7) / 8) * ISO_CHAR_WIDTH);
+		rendered_char_size = ISO_CHAR_HEIGHT * ((((newdepth == 24 ? 32 : newdepth) + 7) / 8) * ISO_CHAR_WIDTH);
 		rendered_font_size = (ISO_CHAR_MAX-ISO_CHAR_MIN+1) * rendered_char_size;
 		rendered_font = (unsigned char *) kalloc(rendered_font_size);
 	}
@@ -1772,6 +1835,10 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
 				break;
 			case 16:
 				for (col = 0; col < 4; col++)
+					where[col] = ~where[col];
+				break;
+			case 24:	/* 8 pixels = 24 bytes, word aligned */
+				for (col = 0; col < 6; col++)
 					where[col] = ~where[col];
 				break;
 			case 32:

@@ -6,15 +6,21 @@ ARM kernel built from this tree on the Samsung SGH-I747M (d2can, MSM8960).
 
 aboot loads the boot image's "kernel" (a small inflate stub) at 0x80208000 and its
 "ramdisk" (the zlib-compressed XNU memory image) as high as it fits below the
-fallback framebuffer (the address is in the boot image header), then jumps to the
-stub with the MMU off. The stub inflates the image to its physical addresses and
-jumps to the trampoline, which fills boot_args Video from the live MDP4 DMA_P
-scanout aboot left running and enters XNU like iBoot would (MMU off, r0 =
-boot_args, physical).
+top 4 MB of the RAM window (the address is in the boot image header), then jumps
+to the stub with the MMU and caches off. The stub identity-maps memory in 1 MB
+sections, turns the MMU and caches on, inflates the image to its physical
+addresses (uncached this takes about a minute; cached well under a second),
+writes everything back, restores aboot's SCTLR and jumps to the trampoline. That
+fills boot_args Video from the live MDP4 DMA_P scanout aboot left running
+(packed RGB888, stride 0x870 on d2can: the console draws 24 bpp) and enters XNU
+like iBoot would (MMU off, r0 = boot_args, physical). On a command-mode panel
+(MDP DSI_VIDEO_EN and LCDC_EN both 0) the loader and XNU start DMA_P after
+drawing so frames reach the screen (--no-kick, boot-arg -no-mdp-kick: off).
 
 RAM window: PHYS (0x80300000; aboot owns 0x80000000..0x80300000) up to
-PHYS + MEMSIZE = 0x88600000, just below Samsung's sec_log at 0x88600008. With the
-fallback framebuffer its top 4 MB are kept from XNU (see Telemetry).
+PHYS + MEMSIZE = 0x88600000, just below Samsung's sec_log at 0x88600008. With a
+live framebuffer its top 4 MB are kept from XNU: aboot's splash is at 0x88300000
+there, and the fallback buffer at 0x88200000.
 
 Memory image, from PHYS:
     kernel segments    VA 0x80001000.. -> PA VA - VIRT + PHYS (from the Mach-O)
@@ -78,6 +84,14 @@ PAGE = 0x1000
 L1_ALIGN = 0x4000
 VM_INIT_RESERVE = 0x180000      # arm_vm_init: 2 L1 + identity/managed L2 + 1 MB L2 + vectors after top
 MDP_DMA_P = 0x05190000          # MDP4 DMA_P: +0 config, +4 h << 16 | w, +8 buffer PA, +0xc stride
+MDP_BASE = 0x05100000           # MDP4: DMA_P start +0xc, LCDC_EN +0xc0000, DSI_VIDEO_EN +0xe0000
+MDP_DMA_P_START = MDP_BASE + 0x0C
+MDP_LCDC_EN = MDP_BASE + 0xC0000
+MDP_DSI_VIDEO_EN = MDP_BASE + 0xE0000
+KICK_FLAG = 0x80207FF4          # stub -> trampoline: 1 = command-mode panel, kick DMA_P after drawing
+SCTLR_SAVE = 0x80207FF0         # aboot's SCTLR while the stub runs with caches on (just above the stack)
+KICK = True                     # --no-kick clears it
+CACHED_INFLATE = True           # --uncached-inflate clears it
 KPSS_TMR = 0x0200A000           # KPSS timer block: WDT0_RST +0x38, EN +0x40, STS +0x44, BARK +0x4c, BITE +0x5c
 WDT_HZ = 32768                  # WDT0 counts the sleep clock
 
@@ -85,7 +99,7 @@ WDT_HZ = 32768                  # WDT0 counts the sleep clock
 FB_RESERVE = 0x400000           # 4 MB >= 1280 rows * 2944 bytes
 FB_FALLBACK_PA = 0              # set in main(): PHYS + MEMSIZE - FB_RESERVE, or 0 = no fallback
 FB_DEFAULT_SIZE = (1280 << 16) | 720
-FB_DEFAULT_STRIDE = 720 * 4
+FB_DEFAULT_STRIDE = 720 * 3     # aboot programs DMA_P for packed RGB888 (stride 0x870 on d2can)
 
 # Telemetry block (survives a warm reset into TWRP). Offsets are shared with
 # pexpert/arm/pe_apq8060.c (tlm_*) and decode_tlm().
@@ -106,6 +120,11 @@ R_DMAP8_STUB = 0x3C                         # DMA_P +8 after the stub's fallback
 R_BOOT_ARGS, R_ENTRY, R_KLOG = 0x40, 0x44, 0x48
 R_FB_PA, R_FB_SRC = 0x4C, 0x50              # framebuffer handed to XNU; source: 0 none, 1 live, 2 fallback, 3 --fb
 R_K_MAGIC, R_K_STAGE, R_K_POS, R_K_TICKS = 0x60, 0x64, 0x68, 0x6C   # written by XNU
+R_T_INF0, R_T_INF1 = 0x54, 0x58                # PMU cycle counter / 64 around inflate_boot
+R_KERN_LAST = 0x5C                             # last word of the image after inflating
+R_EXP_FIRST, R_EXP_LAST = 0x70, 0x74           # what those two words should be
+R_MDP_VIDEO, R_MDP_LCDC = 0x78, 0x7C           # MDP DSI_VIDEO_EN / LCDC_EN at handoff (both 0: command mode)
+R_SCTLR_INF = 0x80                             # SCTLR while inflating (MMU + caches on)
 K_MAGIC = 0x4E52454B            # "KERN"
 STAGES = {1: "stub entered", 2: "inflating", 3: "inflated", 4: "trampoline", 5: "video decided", 6: "entering XNU"}
 K_STAGES = {1: "telemetry attached", 2: "framebuffer init", 3: "interrupt controller", 4: "timebase", 5: "first timer tick"}
@@ -454,6 +473,11 @@ beacon:
 \tsubs\tr6, r6, #1
 \tbne\t1b
 \tdsb
+\tldr\tr2, ={KICK_FLAG:#x}\t\t@ command-mode panel: push the frame out
+\tldr\tr2, [r2]
+\tcmp\tr2, #1
+\tldreq\tr3, ={MDP_DMA_P_START:#x}
+\tstreq\tr2, [r3]
 2:\tpop\t{{r4-r6, pc}}
 \t.ltorg
 """
@@ -610,14 +634,15 @@ def trampoline(ba_phys, entry_phys, display, live_fb, stop, klog=0, static_fb=No
 \tbhs\t1f
 \tcmp\tr10, r11
 \tbhi\t8f
-1:\t@ depth from the stride: >= 4 bytes/pixel 32 bpp, >= 2 (and < 3) 16 bpp; the console has no 24 bpp
+1:\t@ depth from the stride: >= 4 bytes/pixel 32 bpp, >= 3 24 bpp (aboot's RGB888), >= 2 16 bpp
 \tmov\tr10, #32
 \tcmp\tr7, r8, lsl #2
 \tbhs\t2f
-\tmov\tr10, #16
+\tmov\tr10, #24
 \tadd\tr11, r8, r8, lsl #1
 \tcmp\tr7, r11
-\tbhs\t8f
+\tbhs\t2f
+\tmov\tr10, #16
 \tcmp\tr7, r8, lsl #1
 \tblo\t8f
 2:\tstr\tr5, [r4, #0x14]\t@ Video.v_baseAddr
@@ -735,6 +760,135 @@ def stub_telemetry(zimg, build_id, wdt):
 {arm_wdt}{stage(1)}"""
 
 
+def mdp_mode():
+    """Command-mode panel (DSI video and LCDC timing engines off)? Sets KICK_FLAG for the beacon."""
+    rec = ""
+    if tlm_on():
+        rec = (f"\tldr\tr12, ={TLM_PA:#x}\n\tstr\tr2, [r12, #{TLM_REC + R_MDP_VIDEO:#x}]\n"
+               f"\tstr\tr3, [r12, #{TLM_REC + R_MDP_LCDC:#x}]\n")
+    kick = "\torrs\tr0, r2, r3\n\tmoveq\tr0, #1\n\tmovne\tr0, #0\n" if KICK else "\tmov\tr0, #0\n"
+    return f"""\tldr\tr0, ={MDP_DSI_VIDEO_EN:#x}
+\tldr\tr2, [r0]
+\tldr\tr0, ={MDP_LCDC_EN:#x}
+\tldr\tr3, [r0]
+{rec}{kick}\tldr\tr1, ={KICK_FLAG:#x}
+\tstr\tr0, [r1]
+"""
+
+
+# Clean + invalidate the whole data cache by set/way, every level to the LoC (v7).
+DCACHE_FLUSH = """
+dcache_flush_all:
+\tpush\t{r4-r11, lr}
+\tdmb
+\tmov\tr0, #0
+\tmrc\tp15, 1, r0, c0, c0, 1\t@ CLIDR
+\tands\tr3, r0, #0x7000000
+\tmov\tr3, r3, lsr #23\t\t@ LoC * 2
+\tbeq\t5f
+\tmov\tr10, #0
+1:\tadd\tr2, r10, r10, lsr #1\t@ 3 * level
+\tmov\tr1, r0, lsr r2
+\tand\tr1, r1, #7
+\tcmp\tr1, #2
+\tblt\t4f\t\t\t@ no data cache at this level
+\tmcr\tp15, 2, r10, c0, c0, 0\t@ CSSELR
+\tisb
+\tmrc\tp15, 1, r1, c0, c0, 0\t@ CCSIDR
+\tand\tr2, r1, #7
+\tadd\tr2, r2, #4\t\t@ log2 line bytes
+\tldr\tr4, =0x3ff
+\tands\tr4, r4, r1, lsr #3\t@ ways - 1
+\tclz\tr5, r4
+\tldr\tr7, =0x7fff
+\tands\tr7, r7, r1, lsr #13\t@ sets - 1
+2:\tmov\tr9, r4
+3:\torr\tr11, r10, r9, lsl r5
+\torr\tr11, r11, r7, lsl r2
+\tmcr\tp15, 0, r11, c7, c14, 2\t@ DCCISW
+\tsubs\tr9, r9, #1
+\tbge\t3b
+\tsubs\tr7, r7, #1
+\tbge\t2b
+4:\tadd\tr10, r10, #2
+\tcmp\tr3, r10
+\tbgt\t1b
+5:\tmov\tr10, #0
+\tmcr\tp15, 2, r10, c0, c0, 0
+\tdsb
+\tisb
+\tpop\t{r4-r11, pc}
+\t.ltorg
+"""
+
+
+def caches_on(tt):
+    """Identity-map 4 GB in 1 MB sections (DRAM 0x8xxxxxxx write-back, the rest strongly ordered
+    and never executed), then MMU + D/I-cache on, alignment checking off. aboot hands over with
+    them off, and inflate_boot (bit-at-a-time Huffman) is very slow on uncached instruction
+    fetch and data. Clobbers r0-r3, r12."""
+    t0 = ""
+    if tlm_on():
+        t0 = f"\tmrc\tp15, 0, r3, c9, c13, 0\n{tlm_store(R_T_INF0, 'r3')}"
+    sctlr = tlm_store(R_SCTLR_INF, "r0")
+    return f"""\tmov\tr0, #0xd\t\t\t@ PMU: enable, reset, cycle counter / 64
+\tmcr\tp15, 0, r0, c9, c12, 0
+\tmov\tr0, #0x80000000
+\tmcr\tp15, 0, r0, c9, c12, 1
+\tldr\tr0, ={tt:#x}
+\tmov\tr1, #0
+\tldr\tr2, =0xc12\t\t@ section, AP=11, strongly ordered, XN
+\tldr\tr3, =0x1c0e\t\t@ section, AP=11, TEX=1 C=1 B=1: write-back, write-allocate
+1:\tsub\tr12, r1, #0x800
+\tcmp\tr12, #0x100
+\torrlo\tr12, r3, r1, lsl #20
+\torrhs\tr12, r2, r1, lsl #20
+\tstr\tr12, [r0, r1, lsl #2]
+\tadd\tr1, r1, #1
+\tcmp\tr1, #0x1000
+\tbne\t1b
+\tbl\tdcache_flush_all\t\t@ whatever aboot left in the caches
+\tmov\tr0, #0
+\tmcr\tp15, 0, r0, c8, c7, 0\t@ TLBIALL
+\tmcr\tp15, 0, r0, c7, c5, 0\t@ ICIALLU
+\tmcr\tp15, 0, r0, c7, c5, 6\t@ BPIALL
+\tmcr\tp15, 0, r0, c2, c0, 2\t@ TTBCR = 0: TTBR0 only
+\tldr\tr0, ={tt:#x}
+\tmcr\tp15, 0, r0, c2, c0, 0\t@ TTBR0, walks uncached
+\tmov\tr0, #3
+\tmcr\tp15, 0, r0, c3, c0, 0\t@ DACR: domain 0 manager
+\tdsb
+\tisb
+\tmrc\tp15, 0, r0, c1, c0, 0
+\tldr\tr1, ={SCTLR_SAVE:#x}
+\tstr\tr0, [r1]
+\tbic\tr0, r0, #0x30000000\t@ TRE, AFE off
+\tbic\tr0, r0, #0x2\t\t@ A off: unaligned loads are fine in Normal memory
+\torr\tr0, r0, #0x1800\t\t@ I, Z
+\torr\tr0, r0, #0x5\t\t@ M, C
+\tmcr\tp15, 0, r0, c1, c0, 0
+\tisb
+{sctlr}{t0}"""
+
+
+def caches_off():
+    """Back to aboot's state (MMU and caches off) with everything written back. Clobbers r0-r3."""
+    return f"""\tmrc\tp15, 0, r8, c9, c13, 0\t@ end of inflate, recorded once uncached
+\tbl\tdcache_flush_all
+\tldr\tr1, ={SCTLR_SAVE:#x}
+\tldr\tr0, [r1]
+\tmcr\tp15, 0, r0, c1, c0, 0
+\tisb
+\tbl\tdcache_flush_all\t\t@ drop lines allocated since the first pass
+\tmov\tr0, #0
+\tmcr\tp15, 0, r0, c8, c7, 0
+\tmcr\tp15, 0, r0, c7, c5, 0
+\tmcr\tp15, 0, r0, c7, c5, 6
+\tdsb
+\tisb
+{tlm_store(R_T_INF1, "r8")}"""
+
+
 def dmap8_note():
     """Record DMA_P +8 as the stub leaves it (after any fallback switch)."""
     if not tlm_on():
@@ -754,7 +908,7 @@ tlm_copy:
 """
 
 
-def inflate_stub(tramp_phys, start_phys, zimg, build_id=0, wdt=0):
+def inflate_stub(tramp_phys, start_phys, zimg, build_id=0, wdt=0, tt=0, words=(0, 0, 0)):
     """Boot image "kernel": runs at STUB_PA, inflates zimg to start_phys, jumps to the trampoline."""
     t = tools()
     with tempfile.TemporaryDirectory() as d:
@@ -769,16 +923,20 @@ def inflate_stub(tramp_phys, start_phys, zimg, build_id=0, wdt=0):
 _start:
 \tcpsid\tif
 \tldr\tsp, ={STUB_SP:#x}
-{stub_telemetry(zimg, build_id, wdt)}{fbfix(False)}{dmap8_note()}{band(0, 0xFFFFFFFF)}{PROBE}
-{stage(2)}\tldr\tr0, ={zimg:#x}
+{stub_telemetry(zimg, build_id, wdt)}{mdp_mode()}{fbfix(False)}{dmap8_note()}{band(0, 0xFFFFFFFF)}{PROBE}
+{stage(2)}{caches_on(tt) if tt else ""}\tldr\tr0, ={zimg:#x}
 \tldr\tr1, ={start_phys:#x}
 \tadr\tr2, inflated
 \tblx\tinflate_boot\t\t@ ends with bx r2: it does not return
 inflated:
 \tldr\tsp, ={STUB_SP:#x}\t\t@ inflate_boot left its frame
-\tldr\tr2, ={start_phys:#x}
+{caches_off() if tt else ""}\tldr\tr2, ={start_phys:#x}
 \tldr\tr3, [r2]
-{tlm_store(R_KERN_WORD, "r3")}{stage(3)}{band(1, 0xFF00FF00)}
+{tlm_store(R_KERN_WORD, "r3")}\tldr\tr2, ={start_phys + max(words[2], 4) - 4:#x}
+\tldr\tr3, [r2]
+{tlm_store(R_KERN_LAST, "r3")}\tldr\tr3, ={words[0]:#x}
+{tlm_store(R_EXP_FIRST, "r3")}\tldr\tr3, ={words[1]:#x}
+{tlm_store(R_EXP_LAST, "r3")}{stage(3)}{band(1, 0xFF00FF00)}
 \tmov\tr0, #0\t\t\t@ fresh code: drop stale I-cache / BTB before the jump
 \tmcr\tp15, 0, r0, c7, c5, 0
 \tmcr\tp15, 0, r0, c7, c5, 6
@@ -787,7 +945,7 @@ inflated:
 \tldr\tr4, ={tramp_phys:#x}
 \tbx\tr4
 \t.ltorg
-{helpers()}{TLM_COPY if tlm_on() else ""}""")
+{helpers()}{TLM_COPY if tlm_on() else ""}{DCACHE_FLUSH if tt else ""}""")
         subprocess.run([*t["asm"], s, "-o", o_s], check=True)
         subprocess.run([*t["cc"], "-Os", "-ffreestanding", "-fno-builtin", "-nostdlib", "-c",
                         INFLATE_C, "-o", o_c], check=True)
@@ -871,17 +1029,19 @@ def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, stat
 def boot_image(img, info, out, zimg=None, wdt=0, build_id=None):
     comp = zlib.compress(img, 9)
     # The compressed copy goes as high as it fits: the inflated image grows up from PHYS
-    # towards it. Below the fallback framebuffer, which the stub clears before inflating.
-    limit = FB_FALLBACK_PA or PHYS + MEMSIZE
+    # towards it. Below the top 4 MB (aboot's splash, or our fallback buffer).
+    limit = PHYS + KMEM
     if zimg is None:
         zimg = (limit - len(comp)) & ~(PAGE - 1)
     assert zimg % PAGE == 0 and zimg + len(comp) <= limit, \
         f"compressed image {zimg:#x}+{len(comp):#x} runs past {limit:#x}"
-    assert info["top"] <= zimg, (f"image top {info['top']:#x} overlaps the compressed image at {zimg:#x}: "
-                                 f"kernel + DeviceTree + ramdisk must stay below it")
-    info["zimg"] = zimg
+    tt = (zimg - 0x4000) & ~0x3FFF          # 16 KB section table for the cached inflate
+    assert info["top"] <= tt, (f"image top {info['top']:#x} overlaps the page table / compressed image at "
+                               f"{tt:#x}: kernel + DeviceTree + ramdisk must stay below it")
+    info["zimg"], info["tt"] = zimg, tt
     build_id = int(time.time()) if build_id is None else build_id
-    stub = inflate_stub(info["tramp"], info["start"], zimg, build_id, wdt)
+    words = struct.unpack_from("<I", img, 0) + struct.unpack_from("<I", img, len(img) - 4) + (len(img),)
+    stub = inflate_stub(info["tramp"], info["start"], zimg, build_id, wdt, tt if CACHED_INFLATE else 0, words)
     hdr = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!",
                       len(stub), STUB_PA, len(comp), zimg, 0, SECOND_PA, TAGS_PA, BOOT_PAGE, 0, 0,
                       b"XNU3248-D2CAN", b"", bytes(32), bytes(1024)).ljust(BOOT_PAGE, b"\0")
@@ -971,6 +1131,13 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
            f" buffer {addr:#010x} stride {stride:#x}")
         if addr >> 28 != 8 or not addr:
             pr("    buffer is not in 0x8xxxxxxx: no bands could be drawn from it")
+        elif size & 0xFFFF:
+            bpp = stride / (size & 0xFFFF)
+            pr(f"    {bpp:g} bytes per pixel" + (" (packed RGB888: XNU's console draws 24 bpp)" if bpp == 3 else ""))
+        vid, lcdc = r(R_MDP_VIDEO), r(R_MDP_LCDC)
+        if mask & 2 and (vid or lcdc or r(R_STAGE) > 1):
+            mode = "video (DSI)" if vid & 1 else "video (LCDC)" if lcdc & 1 else "command: DMA_P kicked after drawing"
+            pr(f"  MDP DSI_VIDEO_EN {vid:#x}  LCDC_EN {lcdc:#x}  -> panel mode {mode}")
         pr(f"  DMA_P +8 after the stub: {r(R_DMAP8_STUB):#010x}"
            + ("  (the stub repointed DMA_P at its fallback buffer)" if r(R_DMAP8_STUB) != addr else ""))
         sctlr = r(R_SCTLR)
@@ -981,9 +1148,23 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
         zw = r(R_ZIMG_WORD)
         pr(f"  first word of the zlib image: {zw:#010x}" + ("" if zw & 0xFF == 0x78 else
            "  (not a zlib header: aboot did not load the ramdisk at the header's address)"))
+        if r(R_SCTLR_INF):
+            si = r(R_SCTLR_INF)
+            pr(f"  SCTLR while inflating {si:#010x} (M={si & 1} C={si >> 2 & 1} I={si >> 12 & 1} A={si >> 1 & 1})")
+        t0, t1 = r(R_T_INF0), r(R_T_INF1)
+        if mask & (1 << 3) and (t0 or t1):
+            cyc = ((t1 - t0) & 0xFFFFFFFF) * 64
+            pr(f"  inflate_boot took {cyc:,} CPU cycles (~{cyc / 1.5e9:.2f} s at 1.5 GHz, ~{cyc / 384e6:.2f} s at 384 MHz)")
+        elif mask & (1 << 2) and not mask & (1 << 3) and t0:
+            pr("  inflate_boot started (cycle counter running) but never came back")
         if mask & (1 << 3):
-            kw = r(R_KERN_WORD)
-            pr(f"  first word after inflating: {kw:#010x}" + ("" if kw == 0xFEEDFACE else "  (want 0xfeedface)"))
+            kw, kl, ef, el = r(R_KERN_WORD), r(R_KERN_LAST), r(R_EXP_FIRST), r(R_EXP_LAST)
+            if ef or el:
+                ok = kw == ef and kl == el
+                pr(f"  inflated image: first {kw:#010x} (want {ef:#010x}), last {kl:#010x} (want {el:#010x})"
+                   + ("  OK" if ok else "  MISMATCH: inflate_boot wrote wrong or incomplete data"))
+            else:
+                pr(f"  first word after inflating: {kw:#010x}" + ("" if kw == 0xFEEDFACE else "  (want 0xfeedface)"))
         if mask & (1 << 4):
             src = {0: "none", 1: "live DMA_P", 2: "fallback", 3: "--fb"}.get(r(R_FB_SRC), "?")
             pr(f"  boot_args {r(R_BOOT_ARGS):#x}  entry {r(R_ENTRY):#x}  XNU log {r(R_KLOG):#x}"
@@ -1009,7 +1190,7 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
 
 
 def main():
-    global MEMSIZE, KMEM, FB_FALLBACK_PA, TLM_PA
+    global MEMSIZE, KMEM, FB_FALLBACK_PA, TLM_PA, KICK, CACHED_INFLATE
     if len(sys.argv) >= 3 and sys.argv[1] == "--decode":
         sys.exit(decode_tlm(open(sys.argv[2], "rb").read()))
     selftest()
@@ -1028,6 +1209,10 @@ def main():
                     help=f"telemetry block address, outside the RAM window; 0 = off (default {TLM_PA:#x})")
     ap.add_argument("--no-fb-fallback", action="store_true",
                     help="do not repoint DMA_P at a buffer of ours when aboot's is unusable")
+    ap.add_argument("--no-kick", action="store_true",
+                    help="never write MDP DMA_P_START (default: after drawing, on a command-mode panel)")
+    ap.add_argument("--uncached-inflate", action="store_true",
+                    help="inflate with the MMU and caches off, as aboot leaves them (slow)")
     ap.add_argument("--wdt", type=int, default=0, metavar="SECONDS",
                     help="arm the KPSS watchdog in the stub (1..31 s): a hang before XNU's timer tick "
                          "pets it ends in a warm reset, so telemetry can be read (default: off)")
@@ -1055,7 +1240,11 @@ def main():
         ap.error("--wdt: 0..31 seconds (WDT0 bite time is 20 bits of 32768 Hz)")
     live = not a.no_fb and not a.fb
     FB_FALLBACK_PA = PHYS + MEMSIZE - FB_RESERVE if live and not a.no_fb_fallback else 0
-    KMEM = MEMSIZE - (FB_RESERVE if FB_FALLBACK_PA else 0)
+    # aboot's splash buffer sits in the top 4 MB (0x88300000 on d2can): keep it out of XNU's RAM
+    # and from under the compressed image whenever the live framebuffer is used.
+    KMEM = MEMSIZE - (FB_RESERVE if live else 0)
+    KICK = not a.no_kick
+    CACHED_INFLATE = not a.uncached_inflate
     TLM_PA = a.tlm
     if TLM_PA and (TLM_PA % PAGE or not (TLM_PA >= PHYS + MEMSIZE or TLM_PA + TLM_SPAN <= STUB_PA - 0x8000)):
         ap.error(f"--tlm {TLM_PA:#x}: needs a page-aligned {TLM_SPAN:#x}-byte block outside "

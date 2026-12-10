@@ -161,6 +161,25 @@ static void tlm_stage(uint32_t n)
         tlm_k->stage = n;
 }
 
+/*
+ * MDP4 panel refresh. A video-mode panel scans DMA_P's buffer out by itself;
+ * a command-mode one (DSI video and LCDC timing engines both off) only shows
+ * a new frame when DMA_P is started, so the tick pushes one out at 25 Hz.
+ */
+#define MDP_BASE_PA         0x05100000
+#define MDP_DMA_P_START     0x0000C
+#define MDP_LCDC_EN         0xC0000
+#define MDP_DSI_VIDEO_EN    0xE0000
+#define MDP_KICK_TICKS      (TICK_HZ / 25)
+static vm_offset_t mdp_start_reg;
+static uint32_t mdp_kick_count;
+
+static inline void mdp_kick(void)
+{
+    if (mdp_start_reg)
+        HwReg(mdp_start_reg) = 1;
+}
+
 static boolean_t clock_initialized = FALSE;
 
 /* Interrupts off around the 64-bit timebase update; returns the old CPSR. */
@@ -344,6 +363,10 @@ void TouchPad_handle_interrupt(void *context)
             tlm_k->ticks++;
             tlm_stage(5);
         }
+        if (mdp_start_reg && ++mdp_kick_count >= MDP_KICK_TICKS) {
+            mdp_kick_count = 0;
+            mdp_kick();
+        }
         (void) TouchPad_get_timebase();         /* keeps the DGT wrap count */
         rtclock_intr((arm_saved_state_t *) context);
     } else if (irq_no >= GIC_PPI_START) {
@@ -413,6 +436,9 @@ void TouchPad_putc(char c)
     if (c == '\n')
         vcputc(0, 0, '\r');
     vcputc(0, 0, c);
+    /* No tick before the timebase is up or with interrupts off (panic): refresh per line. */
+    if (c == '\n' && mdp_start_reg && (!clock_initialized || !ml_get_interrupts_enabled()))
+        mdp_kick();
 }
 
 int TouchPad_getc(void)
@@ -441,7 +467,7 @@ void TouchPad_framebuffer_init(void)
     uint32_t depth = PE_state.video.v_depth & 0xFF;
     vm_size_t size = (vm_size_t)PE_state.video.v_rowBytes * PE_state.video.v_height;
 
-    if (!pa || !size || (depth != 16 && depth != 32) ||
+    if (!pa || !size || (depth != 16 && depth != 24 && depth != 32) ||
         PE_state.video.v_rowBytes < PE_state.video.v_width * (depth / 8)) {
         kprintf(KPRINTF_PREFIX "no usable boot framebuffer (base 0x%lx depth %u)\n",
                 (unsigned long)pa, depth);
@@ -457,6 +483,16 @@ void TouchPad_framebuffer_init(void)
 
     dbg_fb_set(va, PE_state.video.v_rowBytes, PE_state.video.v_width,
                PE_state.video.v_height, depth);
+
+    if (!PE_parse_boot_argn("-no-mdp-kick", tempbuf, sizeof(tempbuf))) {
+        vm_offset_t lcdc = ml_io_map(MDP_BASE_PA + MDP_LCDC_EN, PAGE_SIZE);
+        vm_offset_t dsiv = ml_io_map(MDP_BASE_PA + MDP_DSI_VIDEO_EN, PAGE_SIZE);
+        if (!(HwReg(lcdc) & 1) && !(HwReg(dsiv) & 1)) {
+            mdp_start_reg = ml_io_map(MDP_BASE_PA, PAGE_SIZE) + MDP_DMA_P_START;
+            kprintf(KPRINTF_PREFIX "command-mode panel: DMA_P refreshed at %u Hz\n",
+                    TICK_HZ / MDP_KICK_TICKS);
+        }
+    }
 
     if (PE_parse_boot_argn("-graphics-mode", tempbuf, sizeof(tempbuf)))
         initialize_screen((void *) &PE_state.video, kPEGraphicsMode);
