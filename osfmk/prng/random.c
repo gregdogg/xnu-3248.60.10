@@ -73,6 +73,66 @@ entropy_data_t	EntropyData = { .index_ptr = EntropyData.buffer };
 boolean_t		erandom_seed_set = FALSE;
 char			erandom_seed[EARLY_RANDOM_SEED_SIZE];
 typedef struct ccdrbg_state ccdrbg_state_t;
+
+#if defined(__arm__)
+/*
+ * The ARM loader may pass a short (or no) /chosen/random-seed.  Rather
+ * than panic in early_random(), fill the rest of the entropy buffer from
+ * timing jitter: the CPU cycle counter (usable at PL1 before the SoC timer
+ * is registered) sampled around data-dependent delays, mixed with the
+ * timebase.  This is weaker than a loader-supplied seed; the loader should
+ * provide one.
+ */
+static uint32_t
+arm_cycle_count(void)
+{
+	uint32_t v;
+
+	__asm__ volatile("mrc p15, 0, %0, c9, c13, 0" : "=r" (v));
+	return v;
+}
+
+static uint64_t
+arm_entropy_mix(uint64_t z)
+{
+	/* splitmix64 finalizer */
+	z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+	return z ^ (z >> 31);
+}
+
+static void
+arm_fill_entropy(unsigned char *buf, uint32_t have, uint32_t want)
+{
+	uint32_t pmcr, i;
+	uint64_t acc = (uint64_t)(uintptr_t)buf ^ ((uint64_t)have << 32);
+
+	/* Enable and start the cycle counter (PMCR.E, PMCNTENSET.C). */
+	__asm__ volatile("mrc p15, 0, %0, c9, c12, 0" : "=r" (pmcr));
+	__asm__ volatile("mcr p15, 0, %0, c9, c12, 0" : : "r" (pmcr | 1));
+	__asm__ volatile("mcr p15, 0, %0, c9, c12, 1" : : "r" (0x80000000U));
+	__asm__ volatile("isb");
+
+	for (i = 0; i < have; i++)
+		acc = arm_entropy_mix(acc ^ buf[i]);
+
+	for (i = have; i < want; i++) {
+		int round;
+
+		for (round = 0; round < 8; round++) {
+			volatile uint32_t spin = (uint32_t)(acc & 0x3F) + 16;
+			uint32_t t0 = arm_cycle_count();
+
+			while (spin--)
+				;
+			acc = arm_entropy_mix(acc ^ ((uint64_t)(arm_cycle_count() - t0) << 7) ^
+			    ml_get_timebase());
+		}
+		buf[i] = (unsigned char)(acc >> 56);
+	}
+	acc = 0;
+}
+#endif /* __arm__ */
 uint8_t			master_erandom_state[EARLY_RANDOM_STATE_STATIC_SIZE];
 ccdrbg_state_t		*erandom_state[MAX_CPUS];
 struct ccdrbg_info	erandom_info;
@@ -178,6 +238,16 @@ early_random(void)
 		cnt = PE_get_random_seed((unsigned char *) EntropyData.buffer,
 					 sizeof(EntropyData.buffer));
 
+#if defined(__arm__)
+		if (cnt < sizeof(EntropyData.buffer)) {
+			kprintf("early_random: loader seed has %u of %lu bytes; "
+			    "using timing jitter for the rest\n",
+			    cnt, sizeof(EntropyData.buffer));
+			arm_fill_entropy((unsigned char *) EntropyData.buffer,
+			    cnt, sizeof(EntropyData.buffer));
+			cnt = sizeof(EntropyData.buffer);
+		}
+#endif
 		if (cnt < sizeof(EntropyData.buffer)) {
 			/*
 			 * Insufficient entropy is fatal.  We must fill the

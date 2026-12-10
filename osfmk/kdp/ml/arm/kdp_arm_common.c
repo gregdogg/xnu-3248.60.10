@@ -59,55 +59,11 @@ struct kern_dump_send_context {
 int kern_dump_pmap_traverse_preflight_callback(vm_map_offset_t start, vm_map_offset_t end, void *context);
 int kern_dump_pmap_traverse_send_callback(vm_map_offset_t start, vm_map_offset_t end, void *context);
 
-int pmap_traverse_present_mappings(pmap_t pmap, vm_map_offset_t start, vm_map_offset_t end, pmap_traverse_callback callback, void *context)
-{
-	int ret = KERN_SUCCESS;
-	vm_map_offset_t vcurstart, vcur;
-	boolean_t lastvavalid = FALSE;
-
-	/* Assumes pmap is locked, or being called from the kernel debugger */
-
-	if (start > end) {
-		return (KERN_INVALID_ARGUMENT);
-	}
-
-	if (start & PAGE_MASK_64) {
-		return (KERN_INVALID_ARGUMENT);
-	}
-
-	for (vcur = vcurstart = start; (ret == KERN_SUCCESS) && (vcur < end); ) {
-		ppnum_t ppn = pmap_find_phys(pmap, vcur);
-
-		if (ppn != 0 && !pmap_valid_page(ppn)) {
-			/* not something we want */
-			ppn = 0;
-		}
-
-		if (ppn != 0) {
-			if (!lastvavalid) {
-				/* Start of a new virtual region */
-				vcurstart = vcur;
-				lastvavalid = TRUE;
-			}
-		} else {
-			if (lastvavalid) {
-				/* end of a virtual region */
-				ret = callback(vcurstart, vcur, context);
-				lastvavalid = FALSE;
-			}
-		}
-
-		vcur += PAGE_SIZE;
-	}
-
-	if ((ret == KERN_SUCCESS)
-		&& lastvavalid) {
-		/* send previous run */
-
-		ret = callback(vcurstart, vcur, context);
-	}
-	return (ret);
-}
+/*
+ * pmap_traverse_present_mappings() is the shared one in osfmk/kdp/kdp_core.c
+ * (declared in kdp_arm_common.h); it also skips the compressor and zlib
+ * buffers and keeps the debug buffer.
+ */
 
 int kern_dump_pmap_traverse_preflight_callback(vm_map_offset_t start, vm_map_offset_t end, void *context)
 {

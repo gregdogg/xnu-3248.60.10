@@ -338,25 +338,7 @@ int ffsbit(int *s)
     return offset + __builtin_ctz(*s);
 }
 
-/**
- * early_random
- *
- * Return a "uniformly random" random number.
- */
-uint64_t early_random(void)
-{
-    union {
-        struct {
-            uint32_t lo;
-            uint32_t hi;
-        } r;
-        uint64_t uval;
-    } random;
-
-    random.r.lo = arc4random();
-    random.r.hi = arc4random();
-    return random.uval;
-}
+/* early_random() is provided by osfmk/prng/random.c. */
 
 /**
  * ffs

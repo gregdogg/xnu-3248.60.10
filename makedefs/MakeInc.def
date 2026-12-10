@@ -148,6 +148,7 @@ LDFLAGS_KERNEL_DEVELOPMENTARM = \
 	-Wl,-seg_page_size,__TEXT,0x1000 \
 	-Wl,-sectalign,__DATA,__const,0x1000 \
 	-Wl,-sectalign,__DATA,__sysctl_set,0x1000 \
+	-Wl,-segalign,0x1000 \
 	-Wl,-image_base,0x80001000 \
 	-Wl,-alias_list,$(SRCROOT)/osfmk/arm/intrinsic.map
 

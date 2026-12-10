@@ -424,10 +424,4 @@ int chrtoblk_set(int cdev, int bdev)
     return 0;
 }
 
-/*
- * Returns true if dev is /dev/mem or /dev/kmem.
- */
-int iskmemdev(dev_t dev)
-{
-    return (major(dev) == 3 && minor(dev) < 2);
-}
+/* iskmemdev() is provided by bsd/dev/mem.c. */

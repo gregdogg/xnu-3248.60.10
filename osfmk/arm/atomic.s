@@ -44,7 +44,7 @@
  * atomically write the new value to the address. 
  */
 EnterARM(hw_compare_and_store)
-EnterARM(OSCompareAndSwap)
+/* OSCompareAndSwap() is provided by libkern/gen/OSAtomicOperations.c. */
     mov     r12, r0
 loop:
     ldrex   r3, [r2]
