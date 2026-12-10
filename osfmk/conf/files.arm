@@ -8,9 +8,10 @@ OPTIONS/dynamic_num_nodes	optional dynamic_num_nodes
 OPTIONS/vtoc_compat	optional vtoc_compat
 OPTIONS/fddi		optional fddi
 
-osfmk/console/video_console.c        optional  vc device-driver
-osfmk/console/arm/video_scroll.c	optional vc device-driver
-osfmk/console/arm/serial_console.c	optional vc
+osfmk/console/video_console.c        optional  video_console
+osfmk/console/arm/video_scroll.c	optional video_console
+osfmk/console/arm/serial_console.c	optional serial_console
+osfmk/vm/vm_apple_protect.c	standard
 
 osfmk/arm/arm_init.c		standard
 osfmk/arm/arm_vm_init.c		standard
@@ -63,6 +64,7 @@ osfmk/arm/crt/udivmoddi4.s	standard
 osfmk/arm/crt/udivsi3.s		standard
 osfmk/arm/crt/umoddi3.s		standard
 osfmk/arm/crt/umodsi3.s		standard
+osfmk/arm/crt/softfloat.c	standard
 
 osfmk/kdp/ml/arm/kdp_arm_common.c      optional        mach_kdp
 osfmk/kdp/ml/arm/kdp_machdep.c         optional        mach_kdp

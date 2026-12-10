@@ -57,6 +57,19 @@ void commpage_update_active_cpus(void)
     simple_unlock(&commpage_active_cpus_lock);
 }
 
+/*
+ * The ARM commpage layout (osfmk/arm/cpu_capabilities.h) has no slots for
+ * kdebug_enable or the ATM diagnostic config, so there is nothing to
+ * publish: user space sees tracing as disabled and uses the slow paths.
+ */
+void commpage_update_kdebug_enable(void)
+{
+}
+
+void commpage_update_atm_diagnostic_config(__unused uint32_t diagnostic_config)
+{
+}
+
 void commpage_populate(void)
 {
     uint64_t ram_size;

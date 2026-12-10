@@ -37,6 +37,8 @@
 #include <arm/cpu_data.h>
 #include <kern/thread.h>
 #include <arm/misc_protos.h>
+#include <kern/machine.h>
+#include <mach/mach_time.h>
 
 boolean_t do_power_save = TRUE;
 
@@ -46,6 +48,47 @@ void thread_tell_urgency(int urgency, uint64_t rt_period, uint64_t rt_deadline,
     /* No CPU power management on this platform. */
     (void) urgency; (void) rt_period; (void) rt_deadline;
     (void) sched_latency; (void) nthread;
+}
+
+/*
+ * Scheduler hooks that x86 forwards to its power-management kext.  There
+ * is no CPU power management on this platform, so they do nothing.
+ */
+void machine_thread_going_on_core(__unused thread_t new_thread,
+                                  __unused int urgency,
+                                  __unused uint64_t sched_latency)
+{
+}
+
+void machine_thread_going_off_core(__unused thread_t old_thread,
+                                   __unused boolean_t thread_terminating)
+{
+}
+
+void machine_max_runnable_latency(__unused uint64_t bg_max_latency,
+                                  __unused uint64_t default_max_latency,
+                                  __unused uint64_t realtime_max_latency)
+{
+}
+
+void machine_work_interval_notify(__unused thread_t thread,
+                                  __unused uint64_t work_id,
+                                  __unused uint64_t start_abstime,
+                                  __unused uint64_t finish_abstime,
+                                  __unused uint64_t deadline_abstime,
+                                  __unused uint64_t next_start_abstime,
+                                  __unused uint16_t urgency,
+                                  __unused uint32_t flags)
+{
+}
+
+/*
+ * The scheduler uses this for cheap timestamps; the ARM timebase read is
+ * already a single counter read, so it is exact here.
+ */
+uint64_t mach_approximate_time(void)
+{
+    return mach_absolute_time();
 }
 
 boolean_t machine_processor_is_inactive(processor_t processor)

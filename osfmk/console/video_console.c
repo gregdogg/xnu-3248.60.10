@@ -111,6 +111,28 @@
 #include "sys/msgbuf.h"
 
 /*
+ * Boot-graphics flags from the booter.  The ARM boot_args has no flags word
+ * (and no install-UI progress range), so on ARM every flag reads as clear.
+ */
+#if defined(__arm__)
+#ifndef kBootArgsFlagBlack
+#define kBootArgsFlagBlack		(1 << 2)
+#endif
+#ifndef kBootArgsFlagBlackBg
+#define kBootArgsFlagBlackBg		(1 << 6)
+#endif
+#ifndef kBootArgsFlagLoginUI
+#define kBootArgsFlagLoginUI		(1 << 7)
+#endif
+#ifndef kBootArgsFlagInstallUI
+#define kBootArgsFlagInstallUI		(1 << 8)
+#endif
+#define VC_BOOTARGS_FLAGS()		0U
+#else
+#define VC_BOOTARGS_FLAGS()		(((const boot_args *) PE_state.bootArgs)->flags)
+#endif
+
+/*
  * Generic Console (Front-End)
  * ---------------------------
  */
@@ -2433,7 +2455,7 @@ vc_progress_set(boolean_t enable, uint32_t vc_delay)
     unsigned int *   buf32;
 
 
-    if (kBootArgsFlagBlack & ((boot_args *) PE_state.bootArgs)->flags) return;
+    if (kBootArgsFlagBlack & VC_BOOTARGS_FLAGS()) return;
 
     if (1 & vc_progress_withmeter)
     {
@@ -2951,10 +2973,10 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
 		    spl_t     s;
 		    boolean_t save;
 
-		    if (kBootArgsFlagBlack & ((boot_args *) PE_state.bootArgs)->flags) break;
+		    if (kBootArgsFlagBlack & VC_BOOTARGS_FLAGS()) break;
 
 		    save = vc_progress_white;
-		    vc_progress_white = (0 != (kBootArgsFlagBlackBg & ((boot_args *) PE_state.bootArgs)->flags));
+		    vc_progress_white = (0 != (kBootArgsFlagBlackBg & VC_BOOTARGS_FLAGS()));
 
 		    internal_enable_progressmeter(kProgressMeterKernel);
 
@@ -3013,11 +3035,12 @@ vcattach(void)
 {
 	vm_initialized = TRUE;
 
-        const boot_args * bootargs  = (typeof(bootargs)) PE_state.bootArgs;
-
 	vc_progress_white = (0 != ((kBootArgsFlagBlackBg | kBootArgsFlagLoginUI) 
-					  & bootargs->flags));
+					  & VC_BOOTARGS_FLAGS()));
 	PE_parse_boot_argn("meter", &vc_progress_withmeter, sizeof(vc_progress_withmeter));
+
+#if !defined(__arm__)
+	const boot_args * bootargs  = (typeof(bootargs)) PE_state.bootArgs;
 
 	if (kBootArgsFlagInstallUI & bootargs->flags)
 	{
@@ -3025,6 +3048,7 @@ vcattach(void)
 	    vc_progress_meter_end   = (bootargs->bootProgressMeterEnd   * kProgressMeterMax) / 65535;
 	}
 	else
+#endif
 	{
 	    vc_progress_meter_start = 0;
 	    vc_progress_meter_end   = kProgressMeterMax;

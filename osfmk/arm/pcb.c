@@ -126,6 +126,25 @@ void thread_set_cthread_self(uint32_t cthr)
     return;
 }
 
+/*
+ * Set a thread's user TSD base (TPIDRURO), as thread_set_cthread_self does
+ * for the current thread; the context switch path loads it for others.
+ */
+kern_return_t machine_thread_set_tsd_base(thread_t thread, mach_vm_offset_t tsd_base)
+{
+    if (thread->task == kernel_task)
+        return KERN_INVALID_ARGUMENT;
+
+    if (tsd_base > UINT32_MAX)
+        tsd_base = 0ULL;
+
+    thread->machine.cthread_self = tsd_base;
+    if (thread == current_thread())
+        arm_set_threadpid_user_readonly((uint32_t *) (uintptr_t) tsd_base);
+
+    return KERN_SUCCESS;
+}
+
 uint64_t thread_get_cthread_self(void)
 {
     thread_t curthr = current_thread();

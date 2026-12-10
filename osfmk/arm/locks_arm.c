@@ -342,6 +342,28 @@ void usimple_lock(usimple_lock_t l)
     lck_spin_lock((lck_spin_t *) l);
 }
 
+/*
+ * Debugger-only lock probes (kernel_debugger/stackshot paths).  As on x86,
+ * a held spin lock has a non-zero first word, and an RW lock is held
+ * exclusive when a writer or upgrader owns it with no readers.
+ */
+extern unsigned int not_in_kdp;
+
+boolean_t kdp_lck_spin_is_acquired(lck_spin_t * lck)
+{
+    if (not_in_kdp)
+        panic("panic: spinlock acquired check done outside of kernel debugger");
+    return (lck->interlock != 0) ? TRUE : FALSE;
+}
+
+boolean_t kdp_lck_rw_lock_is_acquired_exclusive(lck_rw_t * lck)
+{
+    if (not_in_kdp)
+        panic("panic: rw lock exclusive check done outside of kernel debugger");
+    return ((lck->lck_rw_want_upgrade || lck->lck_rw_want_excl) &&
+            (lck->lck_rw_shared_count == 0)) ? TRUE : FALSE;
+}
+
 void usimple_unlock(usimple_lock_t l)
 {
     lck_spin_unlock((lck_spin_t *) l);

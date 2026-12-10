@@ -8088,6 +8088,17 @@ int OSKextGrabPgoDataLocked(OSKext *kext,
         goto out;
     }
 
+#if defined(__arm__)
+    /*
+     * There is no compiler-rt profiling runtime for armv7 kernels
+     * (libclang_rt.cc_kext has no armv7 slice), so the counters cannot be
+     * serialized; report it the same way as an unprofiled kext.
+     */
+    (void)metadata; (void)instance_uuid; (void)pSize; (void)pBuffer;
+    (void)bufferSize; (void)size; (void)metadata_size;
+    err = ENOTSUP;
+    goto out;
+#else
     size = __llvm_profile_get_size_for_buffer_internal(
                          (const char*) sect_prf_data->addr, (const char*) sect_prf_data->addr + sect_prf_data->size,
                          (const char*) sect_prf_cnts->addr, (const char*) sect_prf_cnts->addr + sect_prf_cnts->size,
@@ -8141,6 +8152,7 @@ int OSKextGrabPgoDataLocked(OSKext *kext,
         }
 
     }
+#endif /* __arm__ */
 
 out:
     return err;

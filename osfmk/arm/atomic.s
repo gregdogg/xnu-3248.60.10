@@ -61,5 +61,7 @@ loop:
  */
     AtomicMachine(sub, sub)
     AtomicMachine(add, add)
+    AtomicMachine(and, and)
+    AtomicMachine(or, orr)
     AtomicMachine(and_noret, and)
     AtomicMachine(or_noret, orr)

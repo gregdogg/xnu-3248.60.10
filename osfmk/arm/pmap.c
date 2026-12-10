@@ -1901,6 +1901,15 @@ int pmap_resident_max(pmap_t pmap)
     return ((pmap)->stats.resident_max);
 }
 
+/*
+ * This port does no compressor accounting in the pmap (see the *_options
+ * note below), so the counter stays at its initial zero.
+ */
+int pmap_compressed(pmap_t pmap)
+{
+    return (int) ((pmap)->stats.compressed);
+}
+
 int pmap_resident_count(pmap_t pmap)
 {
     return ((pmap)->stats.resident_count);
@@ -4123,6 +4132,20 @@ unsigned int pmap_disconnect(ppnum_t pa)
      * Disconnect the page.
      */
     pmap_page_protect(pa, 0);
+    return pmap_get_refmod(pa);
+}
+
+/**
+ * pmap_disconnect_options
+ *
+ * As pmap_disconnect; PMAP_OPTIONS_NOREFMOD means the caller does not
+ * want the reference/modify bits.
+ */
+unsigned int pmap_disconnect_options(ppnum_t pa, unsigned int options, void *arg)
+{
+    pmap_page_protect_options(pa, 0, options, arg);
+    if (options & PMAP_OPTIONS_NOREFMOD)
+        return 0;
     return pmap_get_refmod(pa);
 }
 

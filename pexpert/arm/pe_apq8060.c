@@ -60,6 +60,7 @@
 #if defined(BOARD_CONFIG_MSM8960_TOUCHPAD)
 
 #include <mach/mach_types.h>
+#include <kern/clock.h>           /* clock_sec_t for IOPlatformExpert.h */
 
 #include <IOKit/IOPlatformExpert.h>
 
@@ -119,6 +120,7 @@ static void touchpad_band(uint32_t row, uint32_t rows, uint8_t b, uint8_t g, uin
 }
 
 extern void rtclock_intr(arm_saved_state_t * regs);
+extern void irq_iokit_dispatch(uint32_t irq);   /* osfmk/arm/trap.c */
 extern void rtc_configure(uint64_t hz);
 
 #define uart_base   gTouchPadUartBase
@@ -426,7 +428,7 @@ void TouchPad_framebuffer_init(void)
     return;
 }
 
-int TouchPad_halt_restart(int type)
+int TouchPad_halt_restart(__unused unsigned int type)
 {
     return 0;
 }
@@ -470,17 +472,4 @@ void PE_init_SocSupport_stub(void)
     PE_init_SocSupport_TouchPad();
 }
 
-#endif /* !BOARD_CONFIG_MSM8960_TOUCHPAD */
-
-void mako_mdp4_flush(void) {}
-
-void mach_msg_destroy_from_kernel(void *msg) { (void)msg; }
-
-__asm__(
-    ".globl _memcpy.2\n"
-    ".set _memcpy.2, _memcpy\n"
-    ".globl _memcpy.416\n"
-    ".set _memcpy.416, _memcpy\n"
-    ".globl _memset.116\n"
-    ".set _memset.116, _memset\n"
-);
+#endif /* BOARD_CONFIG_MSM8960_TOUCHPAD */

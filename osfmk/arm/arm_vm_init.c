@@ -78,7 +78,7 @@ uint32_t mem_size = 0;
 /*
  * The physical and virtual base of the kernel. These are used in 
  */
-unsigned long gPhysBase = 0x0, gVirtBase = 0x0;
+unsigned long gPhysBase = 0x0, gVirtBase = 0x0, gPhysSize = 0x0;
 unsigned long gTopOfKernel;
 
 addr64_t vm_last_addr = VM_MAX_KERNEL_ADDRESS;
@@ -98,6 +98,21 @@ vm_offset_t vm_kernel_top;
 vm_offset_t vm_kernel_stext;
 vm_offset_t vm_kernel_etext;
 vm_offset_t vm_kernel_slide;
+
+/*
+ * Kext and prelink ranges used by the VM_KERNEL_IS_* / VM_KERNEL_UNSLIDE
+ * macros.  ARM has no kext basement (kexts are allocated from kernel_map),
+ * so the kext range stays empty; prelinked kexts are covered by the
+ * __PRELINK_TEXT range.
+ */
+vm_offset_t vm_kext_base = 0;
+vm_offset_t vm_kext_top = 0;
+vm_offset_t vm_prelink_stext;
+vm_offset_t vm_prelink_etext;
+vm_offset_t vm_prelink_sinfo;
+vm_offset_t vm_prelink_einfo;
+vm_offset_t vm_slinkedit;
+vm_offset_t vm_elinkedit;
 
 /*
  * These both are initialized to the same value.
@@ -323,6 +338,7 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
     gPhysBase = args->physBase;
     gVirtBase = args->virtBase;
     gMemSize = args->memSize;
+    gPhysSize = gMemSize;
     gTopOfKernel = args->topOfKernelData;
     max_mem = mem_size = sane_size = gMemSize;
 
@@ -472,6 +488,19 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
                     "__HIB", &segSizeHIB);
     segPRELINKB = (vm_offset_t) getsegdatafromheader(&_mh_execute_header,
                     "__PRELINK_TEXT", &segSizePRELINK);
+    {
+        unsigned long segSizePRELINKINFO = 0;
+        vm_offset_t segPRELINKINFOB = (vm_offset_t)
+            getsegdatafromheader(&_mh_execute_header, "__PRELINK_INFO",
+                                 &segSizePRELINKINFO);
+
+        vm_prelink_stext = segPRELINKB;
+        vm_prelink_etext = segPRELINKB + segSizePRELINK;
+        vm_prelink_sinfo = segPRELINKINFOB;
+        vm_prelink_einfo = segPRELINKINFOB + segSizePRELINKINFO;
+        vm_slinkedit = sectLINKB;
+        vm_elinkedit = sectLINKB + sectSizeLINK;
+    }
 
     sectCONSTB = (vm_offset_t) sectDCONST->addr;
     sectSizeConst = sectDCONST->size;

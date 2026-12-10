@@ -527,6 +527,16 @@ void thread_set_child(thread_t child, int pid)
 }
 
 /**
+ * thread_set_wq_state64
+ *
+ * There are no 64-bit tasks on 32-bit ARM.
+ */
+kern_return_t thread_set_wq_state64(__unused thread_t thread, __unused thread_state_t tstate)
+{
+    return KERN_NOT_SUPPORTED;
+}
+
+/**
  * thread_set_wq_state32
  *
  * Set the thread state (used for psynch support).

@@ -129,6 +129,12 @@ ARCH_FLAGS_X86_64	  = -arch x86_64
 ARCH_FLAGS_X86_64H		= -arch x86_64h
 
 ARCH_FLAGS_ARM			= -arch armv7
+
+# Per-board defines (CFLAGS and SFLAGS add MACHINE_FLAGS_<ARCH>_<MACHINE>);
+# osfmk/arm/PlatformConfigs.h, the cache/locore setup and the pexpert SoC
+# files key off these.
+MACHINE_FLAGS_ARM_MSM8960_TOUCHPAD	= -DBOARD_CONFIG_MSM8960_TOUCHPAD
+MACHINE_FLAGS_ARM_ARMPBA8		= -DBOARD_CONFIG_ARMPBA8
 CFLAGS_ARM			= -Darm -DARM -D__ARM__ -DPAGE_SIZE_FIXED -fno-strict-aliasing -msoft-float -mthumb
 CXXFLAGS_ARM			= $(CFLAGS_ARM) -std=gnu++11
 CFLAGS_RELEASEARM		= -O0

@@ -172,16 +172,29 @@ kern_collectth_state(thread_t thread, void *buffer, size_t size, void **iter)
 /*
  *
  */
-static addr64_t kdp_vtophys(pmap_t pmap, addr64_t va)
+/*
+ * If set, the debugger translates source addresses through this pmap
+ * instead of kernel_pmap (stackshot uses it to read task memory).
+ */
+pmap_t kdp_pmap = 0;
+
+addr64_t kdp_vtophys(pmap_t pmap, addr64_t va)
 {
     addr64_t pa;
     ppnum_t pp;
 
-    pp = pmap_find_phys_fvtp(pmap, va); /* Get the page number */
+    /*
+     * The hardware-assisted lookup only translates the current address
+     * space, so other pmaps take the (lock-free) page table walk.
+     */
+    if (pmap == kernel_pmap)
+        pp = pmap_find_phys_fvtp(pmap, va);
+    else
+        pp = pmap_find_phys(pmap, va);
     if (!pp)
         return 0;               /* Just return if no translation */
 
-    pa = ((addr64_t) pp << 12) | (va & 0x0000000000000FFFULL);  /* Shove in the page offset */
+    pa = ((addr64_t) pp << PAGE_SHIFT) | (va & PAGE_MASK);
     return (pa);
 }
 
@@ -254,7 +267,8 @@ mach_vm_size_t kdp_machine_vm_read(mach_vm_address_t src, caddr_t dst, mach_vm_s
             if ((cur_phys_dst = kdp_vtophys(kernel_pmap, cur_virt_dst)) == 0)
                 goto exit;
 
-            if ((cur_phys_src = kdp_vtophys(kernel_pmap, cur_virt_src)) == 0)
+            if ((cur_phys_src = kdp_vtophys(kdp_pmap ? kdp_pmap : kernel_pmap,
+                                            cur_virt_src)) == 0)
                 goto exit;
 
             cnt = 4096 - (cur_virt_src & 0xFFF);    /* Get length left on page */

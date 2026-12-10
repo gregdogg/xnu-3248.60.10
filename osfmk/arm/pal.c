@@ -72,6 +72,15 @@ void pal_set_signal_delivery(thread_t thread __unused)
 {
 }
 
+void pal_thread_terminate_self(__unused struct thread *thread)
+{
+}
+
+void pal_switch_pmap(__unused struct thread *thread, __unused struct pmap *pmap,
+                     __unused int is_64bit)
+{
+}
+
 void pal_ast_check(thread_t thread)
 {
 }

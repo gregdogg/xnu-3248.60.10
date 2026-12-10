@@ -254,7 +254,8 @@ panic_print_kmod_symbol_name(vm_address_t search)
     }
 }
 
-static void
+/* Also called from osfmk/kern/debug.c (zleak reports). */
+void
 panic_print_symbol_name(vm_address_t search)
 {
     /* try searching in the kernel */

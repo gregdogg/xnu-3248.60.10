@@ -23,6 +23,12 @@ pal_kernel_announce(void)
 {
 }
 
+/* Defined in osfmk/arm/pal.c; no-ops on ARM. */
+struct thread;
+struct pmap;
+extern void pal_thread_terminate_self(struct thread *thread);
+extern void pal_switch_pmap(struct thread *thread, struct pmap *pmap, int is_64bit);
+
 /* Defined in osfmk/arm/machine_routines.c; panic reports call it. */
 extern void panic_display_pal_info(void);
 

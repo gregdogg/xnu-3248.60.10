@@ -27,7 +27,7 @@
 #  LIBKERN_DEV =    [ LIBKERN_BASE iotracking ]
 #  LIBKERN_DEBUG =  [ LIBKERN_BASE iotracking ]
 #  PERF_DBG =       [ mach_kdp config_serial_kdp kdp_interactive_debugging zleaks ]
-#  MACH_BASE =      [ mach config_kext_basement mdebug ipc_debug config_telemetry importance_inheritance config_atm config_bank config_coalitions config_iosched config_sysdiagnose ]
+#  MACH_BASE =      [ mach mdebug ipc_debug importance_inheritance config_atm config_bank config_coalitions config_iosched config_sysdiagnose ]
 #  MACH_RELEASE =   [ MACH_BASE ]
 #  MACH_DEV =       [ MACH_BASE task_zone_info ]
 #  MACH_DEBUG =     [ MACH_BASE task_zone_info ]

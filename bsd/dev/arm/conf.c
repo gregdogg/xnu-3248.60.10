@@ -139,12 +139,12 @@ extern d_ioctl_t mmioctl;
 
 #include <pty.h>
 #if NPTY > 0
-extern struct tty *pt_tty[];
 extern d_open_t ptsopen;
 extern d_close_t ptsclose;
 extern d_read_t ptsread;
 extern d_write_t ptswrite;
 extern d_stop_t ptsstop;
+extern d_select_t ptsselect;
 extern d_open_t ptcopen;
 extern d_close_t ptcclose;
 extern d_read_t ptcread;
@@ -157,6 +157,7 @@ extern d_ioctl_t ptyioctl;
 #define ptsread		eno_rdwrt
 #define ptswrite	eno_rdwrt
 #define	ptsstop		nulldev
+#define	ptsselect	eno_select
 
 #define ptcopen		eno_opcl
 #define ptcclose	eno_opcl
@@ -215,7 +216,7 @@ struct cdevsw cdevsw[] = {
      mmmmap, eno_strat, eno_getc, eno_putc, D_DISK},
     {
      ptsopen, ptsclose, ptsread, ptswrite,  /* 4 */
-     ptyioctl, ptsstop, nullreset, pt_tty, ttselect,
+     ptyioctl, ptsstop, nullreset, 0, ptsselect,
      eno_mmap, eno_strat, eno_getc, eno_putc, D_TTY},
     {
      ptcopen, ptcclose, ptcread, ptcwrite,  /* 5 */

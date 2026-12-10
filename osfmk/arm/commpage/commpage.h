@@ -42,6 +42,8 @@
 
 extern	void	commpage_set_timestamp(uint64_t tbr, uint64_t secs, uint32_t ticks_per_sec);
 extern	void	commpage_update_active_cpus(void);
+extern	void	commpage_update_kdebug_enable(void);
+extern	void	commpage_update_atm_diagnostic_config(uint32_t);
 /* The ARM commpage has no approximate-time slot; user space falls back. */
 #define commpage_update_mach_approximate_time(abstime) do { (void)(abstime); } while (0)
 

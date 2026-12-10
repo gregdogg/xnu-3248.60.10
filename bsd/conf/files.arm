@@ -5,7 +5,6 @@ OPTIONS/iplmeas			optional iplmeas
 
 bsd/dev/arm/conf.c		standard
 bsd/dev/arm/cons.c		standard
-bsd/dev/arm/mem.c		standard
 bsd/dev/arm/km.c		standard
 bsd/dev/arm/kern_machdep.c	standard
 bsd/dev/arm/memmove.c		standard
