@@ -125,8 +125,14 @@ R_KERN_LAST = 0x5C                             # last word of the image after in
 R_EXP_FIRST, R_EXP_LAST = 0x70, 0x74           # what those two words should be
 R_MDP_VIDEO, R_MDP_LCDC = 0x78, 0x7C           # MDP DSI_VIDEO_EN / LCDC_EN at handoff (both 0: command mode)
 R_SCTLR_INF = 0x80                             # SCTLR while inflating (MMU + caches on)
+R_K_EARLY, R_K_MASK = 0x84, 0x88               # XNU arm_init checkpoint: last, and bit n per one reached
 K_MAGIC = 0x4E52454B            # "KERN"
 STAGES = {1: "stub entered", 2: "inflating", 3: "inflated", 4: "trampoline", 5: "video decided", 6: "entering XNU"}
+K_MARKS = {1: "arm_init entered", 2: "cpu_bootstrap", 3: "thread_bootstrap", 4: "cpu_init",
+           5: "processor_bootstrap", 6: "PE_init_platform (early)", 7: "PE_init_kprintf",
+           16: "arm_vm_init switching tables", 8: "arm_vm_init done", 9: "kernel_early_bootstrap",
+           10: "PE_init_platform (board code)", 11: "caches on", 12: "timers started", 13: "CPU identified",
+           14: "VFP", 15: "machine_startup"}
 K_STAGES = {1: "telemetry attached", 2: "framebuffer init", 3: "interrupt controller", 4: "timebase", 5: "first timer tick"}
 
 # Android boot image, as mkxnu_d2can.py: aboot puts these where the stub expects them.
@@ -1170,8 +1176,18 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
             pr(f"  boot_args {r(R_BOOT_ARGS):#x}  entry {r(R_ENTRY):#x}  XNU log {r(R_KLOG):#x}"
                f"  framebuffer {r(R_FB_PA):#x} ({src})")
         if r(R_K_MAGIC) == K_MAGIC:
-            ks = r(R_K_STAGE)
-            pr(f"  XNU: stage {ks} ({K_STAGES.get(ks, '?')}), {r(R_K_TICKS)} timer ticks, {r(R_K_POS)} log bytes")
+            ks, km = r(R_K_STAGE), r(R_K_MASK)
+            order = [1, 2, 3, 4, 5, 6, 7, 16, 8, 9, 10, 11, 12, 13, 14, 15]
+            done = [n for n in order if km & (1 << n)]
+            pr(f"  XNU checkpoints: last {r(R_K_EARLY)} ({K_MARKS.get(r(R_K_EARLY), '?')}); reached: "
+               + (", ".join(f"{n} {K_MARKS[n]}" for n in done) or "none"))
+            nxt = next((n for n in order if not km & (1 << n)), None)
+            if done and nxt:
+                pr(f"    -> stopped after '{K_MARKS[done[-1]]}', before '{K_MARKS[nxt]}'"
+                   + ("  (8 and 9 are never recorded: nothing maps the block between the table switch and the board code)"
+                      if nxt in (8, 9) else ""))
+            pr(f"  XNU board code: stage {ks} ({K_STAGES.get(ks, 'not reached')}), {r(R_K_TICKS)} timer ticks,"
+               f" {r(R_K_POS)} log bytes")
             n = r(R_K_POS)
             if ring + TLM_RING_SIZE <= len(data) and n:
                 buf = data[ring:ring + TLM_RING_SIZE]

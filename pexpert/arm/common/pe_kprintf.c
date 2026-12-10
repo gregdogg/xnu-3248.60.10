@@ -58,6 +58,15 @@ decl_simple_lock_data(static, kprintf_lock)
  *
  * Initialize kprintf (for semihosting right now.)
  */
+extern void dbg_tlm_putc(char c);
+
+/* Before the SoC console: the early telemetry ring, then semihosting (a no-op). */
+static void pe_early_kputc(char c)
+{
+    dbg_tlm_putc(c);
+    PE_semihost_write_char(c);
+}
+
 void PE_init_kprintf(boolean_t vm_initialized)
 {
     unsigned int boot_arg;
@@ -80,7 +89,7 @@ void PE_init_kprintf(boolean_t vm_initialized)
          * * not enabled 
          */
         if (!new_disable_serial_output && (!disable_serial_output || pal_serial_init()))
-            PE_kputc = PE_semihost_write_char;
+            PE_kputc = pe_early_kputc;
         else
             PE_kputc = cnputc;
 

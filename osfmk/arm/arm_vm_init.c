@@ -427,8 +427,10 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
      * The new tables drop locore.s's identity map of the boot framebuffer:
      * stop dbg_mark() until the platform expert maps it again.
      */
-    dbg_fb_set(0, 0, 0, 0, 0);
     kdb_printf("arm_vm_init: switching translation-tables now...\n");
+    dbg_mark(DBG_MARK_VM_SWITCH);
+    dbg_fb_set(0, 0, 0, 0, 0);
+    dbg_tlm = NULL;     /* pe_apq8060.c maps the block again (tlm_attach) */
     set_mmu_ttb(cpu_ttb);
     set_mmu_ttb_alt(cpu_ttb);
     set_mmu_ttbcr(2);

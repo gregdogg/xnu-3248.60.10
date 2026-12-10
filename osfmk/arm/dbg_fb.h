@@ -24,11 +24,30 @@ extern uint32_t dbg_fb_stride, dbg_fb_bpp, dbg_fb_width, dbg_fb_height;
 extern void dbg_fb_set(uintptr_t base, uint32_t stride, uint32_t width,
                        uint32_t height, uint32_t depth);
 
+/*
+ * Early telemetry (boot-arg tlm=<PA>, d2can loader): the boot record, reached
+ * through locore.s's identity map of the framebuffer's 6 MB until
+ * arm_vm_init() switches tables. Checkpoints and early console text go there,
+ * so they survive a watchdog reset even when nothing reaches the screen.
+ */
+#define DBG_TLM_K_MAGIC     0x18    /* record words: "KERN" */
+#define DBG_TLM_K_POS       0x1A    /* console bytes written */
+#define DBG_TLM_K_EARLY     0x21    /* last checkpoint (+0x84) */
+#define DBG_TLM_K_MASK      0x22    /* checkpoints reached, bit n (+0x88) */
+#define DBG_MARK_VM_SWITCH  16      /* arm_vm_init: about to switch tables */
+extern volatile uint32_t *dbg_tlm;
+extern void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t memsize);
+extern void dbg_tlm_putc(char c);
+
 static inline void dbg_mark(uint32_t n)
 {
     volatile uint8_t *fb = dbg_fb_base;
     uint32_t x0 = n * DBG_MARK_PITCH, row;
 
+    if (dbg_tlm) {
+        dbg_tlm[DBG_TLM_K_EARLY] = n;
+        dbg_tlm[DBG_TLM_K_MASK] |= 1u << n;
+    }
     if (!fb || dbg_fb_height < 64 + DBG_MARK_SIZE || x0 + DBG_MARK_SIZE > dbg_fb_width)
         return;
     row = dbg_fb_height - 64;

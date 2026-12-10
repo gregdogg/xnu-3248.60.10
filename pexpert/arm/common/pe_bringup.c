@@ -44,9 +44,12 @@
  *
  * Bringup function, use for semihosting. Prints to SYS_OUTPUT0.
  */
+extern void dbg_tlm_putc(char c);
+
 void PE_early_puts(char *s)
 {
     while (*s != '\0') {
+        dbg_tlm_putc(*s);
         PE_semihost_write_char(*s);
         s++;
     }

@@ -406,16 +406,23 @@ static void tlm_attach(void)
         *(volatile uint32_t *)(va + 4) != TLM_VERSION)
         return;
     tlm_k = (struct tlm_kern *)(va + TLM_REC + 0x60);
-    tlm_k->pos = 0;
     tlm_k->ticks = 0;
     tlm_k->stage = 0;
-    n = msm_log.pos < MSM_LOG_SIZE ? msm_log.pos : MSM_LOG_SIZE;
-    for (i = msm_log.pos - n; i != msm_log.pos; i++)
-        ((volatile char *)(va + TLM_RING))[(i - (msm_log.pos - n)) % TLM_RING_SIZE] =
-            msm_log.buf[i % MSM_LOG_SIZE];
-    tlm_k->pos = n;
+    if (tlm_k->magic != TLM_K_MAGIC) {
+        /* arm_init could not reach the block: start the ring with msm_log. */
+        n = msm_log.pos < MSM_LOG_SIZE ? msm_log.pos : MSM_LOG_SIZE;
+        for (i = msm_log.pos - n; i != msm_log.pos; i++)
+            ((volatile char *)(va + TLM_RING))[(i - (msm_log.pos - n)) % TLM_RING_SIZE] =
+                msm_log.buf[i % MSM_LOG_SIZE];
+        tlm_k->pos = n;
+    }   /* else: carry on after arm_init's early console text */
     tlm_k->magic = TLM_K_MAGIC;
     tlm_ring = (volatile char *)(va + TLM_RING);
+    {
+        /* arm_init's checkpoints and PE_early_puts() resume here. */
+        extern volatile uint32_t *dbg_tlm;
+        dbg_tlm = (volatile uint32_t *)(va + TLM_REC);
+    }
     tlm_stage(1);
     kprintf(KPRINTF_PREFIX "telemetry at PA 0x%x, console mirrored\n", pa);
 }

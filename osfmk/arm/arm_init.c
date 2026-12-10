@@ -67,6 +67,67 @@ void dbg_fb_set(uintptr_t base, uint32_t stride, uint32_t width,
     dbg_fb_base = (volatile uint8_t *)base;
 }
 
+volatile uint32_t *dbg_tlm;
+
+#define TLM_MAGIC       0x4D4C5458u     /* "XTLM": the loader's block */
+#define TLM_K_MAGIC     0x4E52454Bu     /* "KERN" */
+#define TLM_REC         0x100u
+#define TLM_RING        0x1000u
+#define TLM_RING_SIZE   0x40000u
+
+/*
+ * Use the loader's telemetry block from tlm=<hex PA> in the command line if
+ * locore.s mapped it: identity, within 6 MB of the framebuffer's section and
+ * outside the kernel window.
+ */
+void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t memsize)
+{
+    uintptr_t pa = 0;
+    uint32_t sec, i;
+    volatile uint32_t *blk;
+
+    dbg_tlm = NULL;
+    for (i = 0; cmdline[i] && i < BOOT_LINE_LENGTH - 6; i++) {
+        if ((i == 0 || cmdline[i - 1] == ' ') && cmdline[i] == 't' && cmdline[i + 1] == 'l' &&
+            cmdline[i + 2] == 'm' && cmdline[i + 3] == '=' && cmdline[i + 4] == '0' &&
+            (cmdline[i + 5] == 'x' || cmdline[i + 5] == 'X')) {
+            for (i += 6; i < BOOT_LINE_LENGTH; i++) {
+                char c = cmdline[i];
+                uint32_t d = (c >= '0' && c <= '9') ? c - '0' :
+                             (c >= 'a' && c <= 'f') ? c - 'a' + 10 :
+                             (c >= 'A' && c <= 'F') ? c - 'A' + 10 : 16;
+                if (d > 15)
+                    break;
+                pa = (pa << 4) | d;
+            }
+            break;
+        }
+    }
+    if (!pa || (pa & 0xFFF) || !fb)
+        return;
+    sec = pa >> 20;
+    if (sec - (fb >> 20) >= 6 || ((sec >= (virt >> 20)) && (sec < ((virt + memsize) >> 20))))
+        return;
+    blk = (volatile uint32_t *)pa;
+    if (blk[0] != TLM_MAGIC)
+        return;
+    dbg_tlm = blk + TLM_REC / 4;
+    dbg_tlm[DBG_TLM_K_POS] = 0;
+    dbg_tlm[DBG_TLM_K_MAGIC] = TLM_K_MAGIC;
+}
+
+void dbg_tlm_putc(char c)
+{
+    volatile uint32_t *r = dbg_tlm;
+    uint32_t p;
+
+    if (!r)
+        return;
+    p = r[DBG_TLM_K_POS];
+    ((volatile char *)r - TLM_REC + TLM_RING)[p % TLM_RING_SIZE] = c;
+    r[DBG_TLM_K_POS] = p + 1;
+}
+
 extern uint8_t *irqstack;
 
 extern int disableConsoleOutput, serialmode;
@@ -103,6 +164,7 @@ void arm_init(boot_args * args)
      */
     dbg_fb_set(args->Video.v_baseAddr, args->Video.v_rowBytes,
                args->Video.v_width, args->Video.v_height, args->Video.v_depth);
+    dbg_tlm_attach(args->CommandLine, args->Video.v_baseAddr, args->virtBase, args->memSize);
     PE_early_puts("arm_init: starting up\n");
     dbg_mark(1);
 
