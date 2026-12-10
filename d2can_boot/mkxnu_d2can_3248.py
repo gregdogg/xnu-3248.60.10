@@ -32,6 +32,12 @@ kernel also keeps a RAM log ring at the address printed as log= (same layout as
 the shim's exy_log).
 
 Usage: mkxnu_d2can_3248.py [--args "-v serial=3"] [--ramdisk root.hfs] [--stop] [-o out/xnu-d2can-3248.img]
+       [--model iPod5,1] [--compatible "N78AP iPod5,1 AppleARM"] [--board-id N] [--chip-id N]
+       [--prop /product:KEY=u32:N] [--dt DeviceTree.bin]
+
+Size limits: kernel + DeviceTree + ramdisk are inflated below the compressed copy at
+0x82200000 (about 25 MB of ramdisk with the 6.6 MB kernel), the compressed image must end
+by PHYS + MEMSIZE (about 9 MB), and the boot image must fit the 10 MB BOOT partition.
 """
 import argparse, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
@@ -58,8 +64,7 @@ SECOND_PA = 0x81100000
 BOOT_PAGE = 2048
 BOOT_PARTITION = 10485760
 
-# /chosen and /cpus/cpu0 values (set where the node exists; DT_ADD creates them).
-# shortcut: one-node-name match, fine for these names; use full paths if names collide.
+# Overwritten where the IPSW DeviceTree has them (one-node-name match).
 DT_SET = {
     ("cpu0", "timebase-frequency"): 6_750_000,      # KPSS DGT, pe_apq8060.c
     ("cpu0", "fixed-frequency"): 6_750_000,
@@ -67,33 +72,57 @@ DT_SET = {
     ("cpu0", "bus-frequency"): 200_000_000,
     ("cpu0", "memory-frequency"): 533_000_000,
     ("cpu0", "peripheral-frequency"): 100_000_000,
-    # IODTNVRAM walks the CHRP partitions; a zero-length header loops forever
-    ("chosen", "nvram-proxy-data"): lambda n: nvram_image(n),
-    # BaseBoard BSPlatform / libMobileGestalt require non-zero display-scale & board/chip IDs
-    ("chosen", "display-scale"): 2,
-    ("chosen", "board-id"): 8,                      # n94ap (iPhone4,1)
-    ("chosen", "chip-id"): 0x8940,                  # S5L8940X (A5)
-    ("chosen", "unique-chip-id"): (0x4558594E, 0x34343132),
     ("clcd", "dot-pitch"): 306,                     # Galaxy S3 306 PPI
 }
 
-# Properties XNU-3248 needs that the IPSW DeviceTree may lack, created if missing.
-def dt_add(epoch):
+# Device identity for iOS userspace (BaseBoard / libMobileGestalt / lockdownd).
+# Defaults as mkxnu_d2can.py; --board-id, --chip-id, --model, --prop change them.
+IDENTITY = dict(
+    display_scale=2,
+    board_id=8,                                     # n94ap (iPhone4,1)
+    chip_id=0x8940,                                 # S5L8940X (A5)
+    ecid=(0x4558594E, 0x34343132),                  # deterministic ECID
+    platform_uuid=b"S3IOS935MSM8960!",              # 16 bytes: IOPlatformUUID
+    serial=b"D2CANXNU3248",
+)
+NVRAM_SIZE = 0x2000     # kIODTNVRAMImageSize: IODTNVRAM copies nvram-proxy-data into a buffer this big
+
+
+def dt_ensure(epoch, ident):
+    """Properties set on every boot, nodes created if missing: {path: {key: bytes}}."""
     return {
-        # early_random() takes 64 bytes; short seeds are padded with timing jitter (random.c)
-        ("chosen", "random-seed"): os.urandom(64),
-        # AppleARMPE::getGMTTimeOfDay(): calendar seconds at boot (no RTC driver)
-        ("chosen", "rtc-epoch"): struct.pack("<I", epoch & 0xFFFFFFFF),
-        # PE_init_platform: lets PE_i_can_has_debugger() honour debug= boot-args
-        ("chosen", "debug-enabled"): struct.pack("<I", 1),
-        ("chosen", "firmware-version"): b"m0xnu-d2can-xnu3248\0",
+        "/chosen": {
+            # early_random() takes 64 bytes; short seeds are padded with timing jitter (random.c)
+            "random-seed": os.urandom(64),
+            # AppleARMPE::getGMTTimeOfDay(): calendar seconds at boot (no RTC driver)
+            "rtc-epoch": u32s(epoch & 0xFFFFFFFF),
+            # PE_init_platform: lets PE_i_can_has_debugger() honour debug= boot-args
+            "debug-enabled": u32s(1),
+            "firmware-version": b"m0xnu-d2can-xnu3248\0",
+            # IODTNVRAM: exactly kIODTNVRAMImageSize (a longer one overflows its buffer)
+            "nvram-proxy-data": nvram_image(NVRAM_SIZE, ident["platform_uuid"]),
+            # BaseBoard BSPlatform / libMobileGestalt require non-zero display-scale & board/chip IDs
+            "display-scale": u32s(ident["display_scale"]),
+            "board-id": u32s(ident["board_id"]),
+            "chip-id": u32s(ident["chip_id"]),
+            "unique-chip-id": u32s(*ident["ecid"]),
+        },
+        # AppleARMPE publishes IOPlatformUUID from this when NVRAM has none
+        "/options": {"platform-uuid": ident["platform_uuid"]},
+        # IOPlatformSerialNumber (IODTPlatformExpert)
+        "/": {"serial-number": ident["serial"] + b"\0"},
+        # libMobileGestalt looks these nodes up; an IPSW DeviceTree fills in their keys
+        "/product": {},
+        "/defaults": {},
     }
 
-# mkxnu_d2can.py renamed properties that Apple's prelinked AppleARMPE / AppleS5L8940XIO /
-# AppleARMCPU read (secure-root-prefix, bus-timeout, function-enable_core, ...). The
-# drivers built in this tree (iokit/Drivers/KernelBuiltIn/ARM) read none of them, so
-# nothing needs hiding; the table stays for properties a later driver must not see.
-DT_RENAME = {}
+
+# secure-root-prefix: Apple's AppleARMPE waits for image verification when it is set;
+# this kernel's AppleARMPE never reads it, renamed anyway so no later driver does.
+DT_RENAME = {
+    ("device-tree", "secure-root-prefix"): "x-secure-root-prefix",
+    ("chosen", "secure-root-prefix"): "x-secure-root-prefix",
+}
 
 # No driver built into this kernel binds below /arm-io, and the IPSW's A5 blocks are
 # absent on MSM8960: every /arm-io child gets compatible = "disabled". Top-level board
@@ -102,8 +131,9 @@ ARM_IO_KEEP = set()
 TOP_OFF = {"buttons", "dock", "charger", "baseband", "backlight", "sacm"}
 
 
-def nvram_image(n):
+def nvram_image(n, uuid=b"S3IOS935MSM8960!"):
     """CHRP NVRAM image: "common" partition with 16-byte platform-uuid so IOPlatformUUID / gethostuuid() work."""
+    assert len(uuid) == 16 and b"%" not in uuid and b"\0" not in uuid, "platform-uuid: 16 bytes, no % or NUL"
     def part(sig, size, name, body=b""):
         h = bytearray(struct.pack("<BBH12s", sig, 0, size // 16, name))
         c = h[0]
@@ -113,7 +143,7 @@ def nvram_image(n):
         h[1] = c
         return bytes(h) + body + bytes(size - 16 - len(body))
     half = n // 2 & ~15
-    common_vars = b"platform-uuid=S3IOS935MSM8960!\x00"
+    common_vars = b"platform-uuid=" + uuid + b"\x00"
     img = part(0x70, half, b"common", common_vars) + part(0x7F, n - half, b"wwwwwwwwwwww")
     assert len(img) == n and n % 16 == 0
     return img
@@ -254,7 +284,19 @@ def dt_builtin():
     ])
 
 
-def dt_fixup(root, epoch, ramdisk=None):
+def dt_node(root, path):
+    """Node at an absolute path, created (with a name property) where missing."""
+    n = root
+    for part in [p for p in path.split("/") if p]:
+        c = n.child(part)
+        if c is None:
+            c = Node([["name", cstr(part)]])
+            n.children.append(c)
+        n = c
+    return n
+
+
+def dt_fixup(root, epoch, ramdisk=None, ident=None, extra=()):
     """Do to the DeviceTree what iBoot would, for this kernel.
 
     ramdisk = (phys, size): announced as /chosen/memory-map/RAMDisk (what rd=md0 mounts).
@@ -285,9 +327,12 @@ def dt_fixup(root, epoch, ramdisk=None):
             for key in ("device_type", "model"):
                 if n.get(key) is not None:
                     n.set(key, b"disabled\0")
-    for (node, key), val in dt_add(epoch).items():
-        assert node == "chosen"
-        chosen.set(key, val)
+    for path, props in dt_ensure(epoch, ident or IDENTITY).items():
+        node = dt_node(root, path)
+        for key, val in props.items():
+            node.set(key, val)
+    for path, key, val in extra:     # --prop, last word
+        dt_node(root, path).set(key, val)
     if ramdisk:
         mm = chosen.child("memory-map")
         if mm is None:
@@ -487,7 +532,8 @@ def boot_args(top, dt_phys, dt_len, cmdline, video):
     return ba
 
 
-def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, static_fb=None, epoch=None):
+def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, static_fb=None, epoch=None,
+          ident=None, extra=()):
     m = open(kernel, "rb").read()
     segs, entry, syms = macho(m)
     assert entry & 1 == 0, f"entry {entry:#x} is Thumb: locore.s _start is ARM"
@@ -505,16 +551,17 @@ def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, stat
     # Layout. The DeviceTree's size depends on the RAMDisk entry, not on its address:
     # emit once with a dummy range to size it.
     dt_phys = align(kend, PAGE)
-    dt_len = len(dt_emit(dt_fixup(dt_parse(dt_emit(dt_root)), epoch, (0, 0) if rd else None)))
+    dt_len = len(dt_emit(dt_fixup(dt_parse(dt_emit(dt_root)), epoch, (0, 0) if rd else None, ident, extra)))
     ba_phys = align(dt_phys + dt_len, PAGE)
     tr_phys = ba_phys + PAGE
     rd_phys = align(tr_phys + PAGE, PAGE)
     top = align(rd_phys + len(rd), L1_ALIGN)
     assert top + VM_INIT_RESERVE <= PHYS + MEMSIZE, \
         f"image top {top:#x} leaves no room for page tables below {PHYS + MEMSIZE:#x}"
-    assert top <= ZIMG_PA, f"image top {top:#x} overlaps the compressed image at {ZIMG_PA:#x}"
+    assert top <= ZIMG_PA, (f"image top {top:#x} overlaps the compressed image at {ZIMG_PA:#x}: "
+                            f"kernel + DeviceTree + ramdisk must stay below it (ramdisk is {len(rd):#x} bytes)")
 
-    dt = dt_emit(dt_fixup(dt_root, epoch, (rd_phys, len(rd)) if rd else None))
+    dt = dt_emit(dt_fixup(dt_root, epoch, (rd_phys, len(rd)) if rd else None, ident, extra))
     assert len(dt) == dt_len
 
     img = bytearray(top - start)
@@ -546,7 +593,8 @@ def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, stat
 
 def boot_image(img, info, out):
     comp = zlib.compress(img, 9)
-    assert ZIMG_PA + len(comp) <= PHYS + MEMSIZE, "compressed image runs past XNU RAM"
+    assert ZIMG_PA + len(comp) <= PHYS + MEMSIZE, \
+        f"compressed image ({len(comp):#x} bytes) runs past XNU RAM at {PHYS + MEMSIZE:#x}: shrink the ramdisk"
     stub = inflate_stub(info["tramp"], info["start"])
     hdr = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!",
                       len(stub), STUB_PA, len(comp), ZIMG_PA, 0, SECOND_PA, TAGS_PA, BOOT_PAGE, 0, 0,
@@ -569,6 +617,11 @@ def selftest():
     assert ch.child("memory-map").get("RAMDisk") == u32s(0x80900000, 0x1000)
     assert f.child("cpus").child("cpu0").get("timebase-frequency") == u32s(6_750_000)
     assert f.child("arm-io").get("compatible") == b"msm8960-io\0arm-io\0"
+    assert len(ch.get("nvram-proxy-data")) == NVRAM_SIZE and ch.get("board-id") == u32s(8)
+    assert f.child("options").get("platform-uuid") == IDENTITY["platform_uuid"]
+    assert f.child("product") and f.child("defaults") and f.get("serial-number") == b"D2CANXNU3248\0"
+    nv = ch.get("nvram-proxy-data")
+    assert nv[:1] == b"\x70" and b"platform-uuid=S3IOS935MSM8960!\0" in nv
     assert len(boot_args(0, PHYS, 0, "-v", (0,) * 6)) == 0x138
 
 
@@ -580,6 +633,26 @@ def parse_fb(s):
     if bpp not in (16, 32):
         raise argparse.ArgumentTypeError("the console draws 16 or 32 bpp")
     return (pa, stride, w, h, bpp)  # Boot_Video order after v_display: rowBytes, width, height, depth
+
+
+def parse_prop(s):
+    try:
+        path, rest = s.split(":", 1)
+        key, val = rest.split("=", 1)
+        kind, data = val.split(":", 1)
+        if not path.startswith("/") or not key or len(key) >= 32:
+            raise ValueError
+        if kind == "u32":
+            v = u32s(*(int(x, 0) for x in data.split(",")))
+        elif kind == "str":
+            v = cstr(data)
+        elif kind == "hex":
+            v = bytes.fromhex(data)
+        else:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("PATH:KEY=u32:N[,N..] | PATH:KEY=str:TEXT | PATH:KEY=hex:BYTES")
+    return (path, key, v)
 
 
 def main():
@@ -598,6 +671,13 @@ def main():
     ap.add_argument("--fb", type=parse_fb, metavar="PA,W,H,STRIDE,BPP",
                     help="fixed framebuffer instead of reading the live DMA_P registers")
     ap.add_argument("--no-fb", action="store_true", help="no framebuffer console (RAM log only)")
+    ap.add_argument("--model", help="root model (e.g. iPod5,1); default: the DeviceTree's")
+    ap.add_argument("--compatible", help="root compatible entries, space separated (e.g. 'N78AP iPod5,1 AppleARM')")
+    ap.add_argument("--board-id", type=lambda s: int(s, 0), default=IDENTITY["board_id"])
+    ap.add_argument("--chip-id", type=lambda s: int(s, 0), default=IDENTITY["chip_id"])
+    ap.add_argument("--prop", action="append", default=[], type=parse_prop, metavar="PATH:KEY=VALUE",
+                    help="set a DeviceTree property, e.g. /product:artwork-device-subtype=u32:1136 "
+                         "(VALUE: u32:N[,N..] | str:TEXT | hex:BYTES)")
     ap.add_argument("--epoch", type=int, help="calendar seconds at boot for /chosen/rtc-epoch (default: now)")
     ap.add_argument("--stop", action="store_true", help="stop in the trampoline (tests the plumbing)")
     ap.add_argument("-o", default=OUT)
@@ -608,8 +688,15 @@ def main():
     if not os.path.exists(a.kernel):
         sys.exit(f"{a.kernel}: not found; build the kernel first")
     args = a.args + ((" rootdev=md0" if a.normal_boot else " rd=md0") if a.ramdisk else "")
+    ident = dict(IDENTITY, board_id=a.board_id, chip_id=a.chip_id)
+    extra = list(a.prop)
+    if a.model:
+        extra.insert(0, ("/", "model", cstr(a.model)))
+    if a.compatible:
+        extra.insert(0, ("/", "compatible", b"".join(cstr(c) for c in a.compatible.split())))
     img, info, segs = build(a.kernel, None if a.dt == "builtin" else a.dt, args, a.ramdisk, a.stop,
-                            live_fb=not a.no_fb, static_fb=None if a.no_fb else a.fb, epoch=a.epoch)
+                            live_fb=not a.no_fb, static_fb=None if a.no_fb else a.fb, epoch=a.epoch,
+                            ident=ident, extra=extra)
     for name, va, vs, _, _ in segs:
         print(f"  {name:<16} VA {va:#010x}..{va + vs:#010x}  PA {v2p(va):#010x}")
     boot_image(img, info, a.o)

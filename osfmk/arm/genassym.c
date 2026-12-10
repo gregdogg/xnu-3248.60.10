@@ -82,6 +82,7 @@
 #include <mach/arm/thread_status.h>
 #include <machine/commpage.h>
 #include <pexpert/arm/boot.h>
+#include <kern/syscall_sw.h>
 
 #if	CONFIG_DTRACE
 #define NEED_DTRACE_DEFS
@@ -165,6 +166,10 @@ int main(int argc, char **argv)
     DECLARE("BOOT_ARGS_TOP_OF_KERNEL", offsetof(boot_args *, topOfKernelData));
     DECLARE("BOOT_ARGS_DEVICETREEP", offsetof(boot_args *, deviceTreeP));
     DECLARE("BOOT_ARGS_VIDEO_BASE", offsetof(boot_args *, Video.v_baseAddr));
+
+    /* traps_lo.s indexes mach_trap_table: the entry size changes with MACH_ASSERT. */
+    DECLARE("MACH_TRAP_SIZE", sizeof(mach_trap_t));
+    DECLARE("MACH_TRAP_FUNCTION", offsetof(mach_trap_t *, mach_trap_function));
 
     /*
      * The use of this field is somewhat at variance with the alias.

@@ -64,8 +64,10 @@
  *
  *  - Timebase: the KPSS DGT counter, free running at 27 MHz / 4 = 6.75 MHz,
  *    extended to 64 bits in software (it wraps every 636 s).
- *  - Tick: the KPSS GPT, 32768 Hz sleep clock, periodic with clear-on-match,
- *    interrupt ID 18 (PPI 2) on the QGIC, as Linux msm_timer uses it.
+ *    On d2can its registers start at +0x20 (MATCH, COUNT, ENABLE, CLEAR,
+ *    CLK_CTL), as the m0xnu shim found on the phone.
+ *  - Tick: the DGT match, re-armed 1/100 s ahead of the count, interrupt
+ *    ID 18 (PPI 2, level) on the QGIC.
  *  - Console: the framebuffer the loader leaves scanning out (MDP4 DMA_P),
  *    passed in boot_args Video, plus a RAM log ring that survives a reset.
  *  - Reset: KPSS watchdog 0 bite.
@@ -95,10 +97,9 @@
 
 #define DGT_HZ              6750000u    /* DGT_CLK_CTL = 3: 27 MHz PXO / 4 */
 #define DGT_CLK_DIV_4       3u
-#define GPT_HZ              32768u
 #define TICK_HZ             100u
-#define GPT_TICK            ((GPT_HZ + TICK_HZ / 2) / TICK_HZ)
-#define INT_GPT_EXP         (GIC_PPI_START + 2)     /* ID 18 */
+#define DGT_TICK            ((DGT_HZ + TICK_HZ / 2) / TICK_HZ)
+#define INT_DGT_MATCH       (GIC_PPI_START + 2)     /* ID 18, level */
 #define GIC_SPURIOUS        1020u
 
 /* KPSS watchdog 0, in the same 4 KB block as the timers. */
@@ -167,26 +168,47 @@ uint64_t TouchPad_get_timebase(void)
     return v;
 }
 
-/* --- Tick (GPT) ---------------------------------------------------------- */
+/* --- Tick (DGT match) --------------------------------------------------- */
 
+/*
+ * The DGT is both the timebase and the tick: it never stops or resets after
+ * timebase_init, and the tick re-arms DGT_MATCH_VAL relative to the count,
+ * as the m0xnu shim does. The match interrupt is level triggered: moving
+ * MATCH away from COUNT deasserts it.
+ */
+static boolean_t tick_enabled;
+
+static inline void dgt_match_far(void)
+{
+    /* A full 32-bit lap (about 636 s) away. */
+    HwReg(gTouchPadTimerBase + DGT_MATCH_VAL) =
+        HwReg(gTouchPadTimerBase + DGT_COUNT_VAL) - 1;
+}
+
+static inline void dgt_match_arm(void)
+{
+    HwReg(gTouchPadTimerBase + DGT_MATCH_VAL) =
+        HwReg(gTouchPadTimerBase + DGT_COUNT_VAL) + DGT_TICK;
+}
+
+/* DGT ticks until the next tick interrupt. */
 uint64_t TouchPad_timer_value(void)
 {
     if (!gTouchPadTimerBase)
         return 0;
-    return HwReg(gTouchPadTimerBase + GPT_COUNT_VAL);
+    return (uint32_t)(HwReg(gTouchPadTimerBase + DGT_MATCH_VAL) -
+                      HwReg(gTouchPadTimerBase + DGT_COUNT_VAL));
 }
 
 void TouchPad_timer_enabled(int enable)
 {
     if (!gTouchPadTimerBase)
         return;
-    HwReg(gTouchPadTimerBase + GPT_ENABLE) = 0;
-    if (enable) {
-        HwReg(gTouchPadTimerBase + GPT_CLEAR) = 1;
-        HwReg(gTouchPadTimerBase + GPT_MATCH_VAL) = GPT_TICK;
-        HwReg(gTouchPadTimerBase + GPT_ENABLE) =
-            GPT_ENABLE_EN | GPT_ENABLE_CLR_ON_MATCH_EN;
-    }
+    /* Never touches DGT_ENABLE: that would stop the timebase. */
+    dgt_match_far();
+    tick_enabled = enable ? TRUE : FALSE;
+    if (tick_enabled)
+        dgt_match_arm();
 }
 
 void TouchPad_timebase_init(void)
@@ -196,9 +218,10 @@ void TouchPad_timebase_init(void)
     gPEClockFrequencyInfo.timebase_frequency_hz = DGT_HZ;
     rtc_configure(DGT_HZ);
 
-    /* DGT: free running, no clear-on-match. */
+    /* DGT: free running, no clear-on-match; match parked far ahead. */
     HwReg(gTouchPadTimerBase + DGT_ENABLE) = 0;
     HwReg(gTouchPadTimerBase + DGT_CLK_CTL) = DGT_CLK_DIV_4;
+    HwReg(gTouchPadTimerBase + DGT_MATCH_VAL) = ~0u;
     HwReg(gTouchPadTimerBase + DGT_CLEAR) = 1;
     HwReg(gTouchPadTimerBase + DGT_ENABLE) = DGT_ENABLE_EN;
 
@@ -216,11 +239,11 @@ void TouchPad_timebase_init(void)
 
     /* Periodic tick; the interrupt is delivered once interrupts are enabled. */
     TouchPad_timer_enabled(TRUE);
-    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_ENABLE_SET + (INT_GPT_EXP / 32) * 4) =
-        1u << (INT_GPT_EXP % 32);
+    HwReg(gTouchPadqGICDistributerBase + GIC_DIST_ENABLE_SET + (INT_DGT_MATCH / 32) * 4) =
+        1u << (INT_DGT_MATCH % 32);
 
-    kprintf(KPRINTF_PREFIX "timebase %u Hz (DGT), tick %u Hz (GPT, irq %u)\n",
-            DGT_HZ, TICK_HZ, INT_GPT_EXP);
+    kprintf(KPRINTF_PREFIX "timebase %u Hz (DGT +0x%x), tick %u Hz (DGT match, irq %u)\n",
+            DGT_HZ, MSM_DGT_BASE, TICK_HZ, INT_DGT_MATCH);
 }
 
 /* --- Interrupts (QGIC) --------------------------------------------------- */
@@ -234,10 +257,10 @@ static void qgic_dist_init(void)
 
     num_irq = ((HwReg(d + GIC_DIST_CTR) & 0x1f) + 1) * 32;
 
-    /* SPIs edge triggered (2 config bits each, 16 per word), PPIs too. */
+    /* SPIs edge triggered (2 config bits each, 16 per word). PPIs keep
+     * their reset configuration: the DGT match PPI is level triggered. */
     for (i = 32; i < num_irq; i += 16)
         HwReg(d + GIC_DIST_CONFIG + i / 4) = 0xffffffff;
-    HwReg(d + GIC_DIST_CONFIG + 4) = 0xffffffff;
 
     /* Every SPI to CPU 0. */
     for (i = 32; i < num_irq; i += 4)
@@ -278,7 +301,11 @@ void TouchPad_handle_interrupt(void *context)
     if (irq_no >= GIC_SPURIOUS)
         return;
 
-    if (irq_no == INT_GPT_EXP) {
+    if (irq_no == INT_DGT_MATCH) {
+        /* Deassert the level interrupt before EOI, then re-arm. */
+        dgt_match_far();
+        if (tick_enabled)
+            dgt_match_arm();
         /* Pet the watchdog in case the loader left it running. */
         HwReg(gTouchPadTimerBase + WDT0_RST) = 1;
         (void) TouchPad_get_timebase();         /* keeps the DGT wrap count */

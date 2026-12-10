@@ -148,10 +148,10 @@ swi_mach:
     bge     swi_mach_error
     LOAD_ADDR(r1, mach_trap_table)
 
-    add     r11, r5, r5, lsl#1
-    add     r1, r1, r11, lsl#2
+    mov     r11, #MACH_TRAP_SIZE
+    mla     r1, r5, r11, r1             @ &mach_trap_table[r5]
 
-    ldr     r1, [r1, #4]
+    ldr     r1, [r1, #MACH_TRAP_FUNCTION]
     LOAD_ADDR(r2, kern_invalid)
 
     mov     r0, r8

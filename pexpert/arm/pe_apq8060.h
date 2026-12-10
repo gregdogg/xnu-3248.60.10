@@ -34,17 +34,16 @@
 #ifndef _PEXPERT_APQ8060_H_
 #define _PEXPERT_APQ8060_H_
 
+/*
+ * KPSS timer block. On the SGH-I747M (d2can) the DGT sits at +0x20, not at
+ * APQ8060's +0x24: MATCH 0x20, COUNT 0x24, ENABLE 0x28, CLEAR 0x2c, CLK_CTL
+ * 0x30, as the working m0xnu shim (d2can_boot/xnushim_d2can) uses. A DGT
+ * match raises PPI 2 (ID 18), level triggered. The GPT is not used.
+ */
 #define MSM_TMR_BASE             0x0200A000
-#define MSM_GPT_BASE            (0x04)
-#define MSM_DGT_BASE            (0x24)
+#define MSM_DGT_BASE            (0x20)
 
-#define GPT_REG(off)            (MSM_GPT_BASE + (off))
 #define DGT_REG(off)            (MSM_DGT_BASE + (off))
-
-#define GPT_MATCH_VAL            GPT_REG(0x0000)
-#define GPT_COUNT_VAL            GPT_REG(0x0004)
-#define GPT_ENABLE               GPT_REG(0x0008)
-#define GPT_CLEAR                GPT_REG(0x000C)
 
 #define DGT_MATCH_VAL            DGT_REG(0x0000)
 #define DGT_COUNT_VAL            DGT_REG(0x0004)
@@ -108,8 +107,6 @@
 
 #define NR_IRQS (NR_MSM_IRQS + NR_GPIO_IRQS + NR_BOARD_IRQS)
 
-#define GPT_ENABLE_CLR_ON_MATCH_EN        2
-#define GPT_ENABLE_EN                     1
 #define DGT_ENABLE_CLR_ON_MATCH_EN        2
 #define DGT_ENABLE_EN                     1
 

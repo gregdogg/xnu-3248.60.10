@@ -10,6 +10,11 @@
 #include <kern/debug.h>
 #include <pexpert/device_tree.h>
 #include <kern/clock.h>
+#include <IOKit/IOKitKeys.h>
+#include <libkern/crypto/sha1.h>
+#include <uuid/uuid.h>
+
+extern "C" void read_random(void *buffer, u_int numBytes);
 
 #define HIGH_SCORE  100000
 #define super IOPlatformExpert
@@ -25,6 +30,82 @@ bool AppleARMPE::init(OSDictionary * propTable)
 }
 
 extern const IORegistryPlane *gIODTPlane;
+
+/*
+ * IOPlatformUUID. IOPlatformExpert publishes it from registerNVRAMController(),
+ * which needs an NVRAM controller driver this platform does not have: without
+ * it gethostuuid() in user space (configd, lockdownd, ...) waits forever.
+ * Sources, first found wins: the NVRAM/DT /options "platform-uuid" (16 bytes),
+ * a name-based UUID of /chosen "unique-chip-id", then a random one.
+ */
+static bool AppleARMPE_uuidFromEntry(const char *path, const char *key, size_t minLen, OSData **out)
+{
+    IORegistryEntry *entry = IORegistryEntry::fromPath(path, gIODTPlane);
+    OSData *data = 0;
+
+    if (entry) {
+        data = OSDynamicCast(OSData, entry->getProperty(key));
+        if (data && data->getLength() >= minLen)
+            data->retain();
+        else
+            data = 0;
+        entry->release();
+    }
+    *out = data;
+    return data != 0;
+}
+
+static void AppleARMPE_publishPlatformUUID(IOService *platform)
+{
+    uuid_t uuid;
+    uuid_string_t text;
+    OSData *data;
+    const char *source;
+
+    if (platform->getProvider()->getProperty(kIOPlatformUUIDKey))
+        return;
+
+    if (AppleARMPE_uuidFromEntry("/options", "platform-uuid", sizeof(uuid_t), &data) &&
+        data->getLength() == sizeof(uuid_t)) {
+        bcopy(data->getBytesNoCopy(), uuid, sizeof(uuid_t));
+        source = "/options platform-uuid";
+    } else {
+        if (data) {
+            data->release();
+            data = 0;
+        }
+        if (AppleARMPE_uuidFromEntry("/chosen", "unique-chip-id", 8, &data)) {
+            /* RFC 4122 version 5 style, as IOPlatformExpert does for EFI system-id. */
+            static const uuid_t space = { 0x2A, 0x06, 0x19, 0x90, 0xD3, 0x8D, 0x44, 0x40,
+                                          0xA1, 0x39, 0xC4, 0x97, 0x70, 0x37, 0x65, 0xAC };
+            SHA1_CTX context;
+            uint8_t digest[SHA_DIGEST_LENGTH];
+
+            SHA1Init(&context);
+            SHA1Update(&context, space, sizeof(space));
+            SHA1Update(&context, data->getBytesNoCopy(), data->getLength());
+            SHA1Final(digest, &context);
+            bcopy(digest, uuid, sizeof(uuid_t));
+            source = "/chosen unique-chip-id";
+        } else {
+            read_random(uuid, sizeof(uuid));
+            source = "random";
+        }
+        uuid[6] = (uuid[6] & 0x0F) | (data ? 0x50 : 0x40);
+        uuid[8] = (uuid[8] & 0x3F) | 0x80;
+    }
+    if (data)
+        data->release();
+
+    uuid_unparse(uuid, text);
+    OSString *string = OSString::withCString(text);
+    if (string) {
+        platform->getProvider()->setProperty(kIOPlatformUUIDKey, string);
+        platform->publishResource(kIOPlatformUUIDKey, string);
+        string->release();
+        IOLog("AppleARMPE: IOPlatformUUID %s (%s)\n", text, source);
+    }
+}
 
 void AppleARMPE::registerNVRAMController(IONVRAMController * caller)
 {
@@ -50,6 +131,8 @@ bool AppleARMPE::start(IOService * provider)
      * 30 seconds for it in bsd_init().
      */
     publishResource("IORTC");
+
+    AppleARMPE_publishPlatformUUID(this);
 
     OSData *        prop;
     bool        ok = false;
