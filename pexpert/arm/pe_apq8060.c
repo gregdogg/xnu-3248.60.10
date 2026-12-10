@@ -131,6 +131,36 @@ struct {
     char buf[MSM_LOG_SIZE];
 } msm_log __attribute__((aligned(64)));
 
+/*
+ * Warm-reset telemetry: mkxnu_d2can_3248.py passes tlm=<PA> for a block in
+ * a carveout that TWRP's kernel leaves alone (0x88700000 on d2can).
+ * msm_log itself sits in RAM that TWRP reuses, so the console is mirrored
+ * into the block's ring as well. Layout, shared with the packer:
+ *   +0x0000  header: magic "XTLM", version, boot count, build id
+ *   +0x0100  current boot's record; XNU owns +0x60..+0x6f
+ *   +0x1000  console ring, TLM_RING_SIZE bytes
+ * The mapping is uncached, so every store is already in RAM.
+ */
+#define TLM_MAGIC       0x4D4C5458u     /* "XTLM" */
+#define TLM_VERSION     1u
+#define TLM_REC         0x100u
+#define TLM_RING        0x1000u
+#define TLM_RING_SIZE   0x40000u
+#define TLM_K_MAGIC     0x4E52454Bu     /* "KERN" */
+
+struct tlm_kern {
+    volatile uint32_t magic, stage, pos, ticks;
+};
+static struct tlm_kern *tlm_k;
+static volatile char *tlm_ring;
+
+/* 1 attached, 2 framebuffer, 3 interrupt controller, 4 timebase, 5 first tick */
+static void tlm_stage(uint32_t n)
+{
+    if (tlm_k && tlm_k->stage < n)
+        tlm_k->stage = n;
+}
+
 static boolean_t clock_initialized = FALSE;
 
 /* Interrupts off around the 64-bit timebase update; returns the old CPSR. */
@@ -242,6 +272,7 @@ void TouchPad_timebase_init(void)
     HwReg(gTouchPadqGICDistributerBase + GIC_DIST_ENABLE_SET + (INT_DGT_MATCH / 32) * 4) =
         1u << (INT_DGT_MATCH % 32);
 
+    tlm_stage(4);
     kprintf(KPRINTF_PREFIX "timebase %u Hz (DGT +0x%x), tick %u Hz (DGT match, irq %u)\n",
             DGT_HZ, MSM_DGT_BASE, TICK_HZ, INT_DGT_MATCH);
 }
@@ -291,6 +322,7 @@ void TouchPad_interrupt_init(void)
     assert(gTouchPadqGICDistributerBase && gTouchpadqGICCPUBase);
     qgic_dist_init();
     qgic_cpu_init();
+    tlm_stage(3);
 }
 
 void TouchPad_handle_interrupt(void *context)
@@ -308,6 +340,10 @@ void TouchPad_handle_interrupt(void *context)
             dgt_match_arm();
         /* Pet the watchdog in case the loader left it running. */
         HwReg(gTouchPadTimerBase + WDT0_RST) = 1;
+        if (tlm_k) {
+            tlm_k->ticks++;
+            tlm_stage(5);
+        }
         (void) TouchPad_get_timebase();         /* keeps the DGT wrap count */
         rtclock_intr((arm_saved_state_t *) context);
     } else if (irq_no >= GIC_PPI_START) {
@@ -327,6 +363,38 @@ static void msm_log_putc(char c)
     msm_log.buf[p % MSM_LOG_SIZE] = c;
     msm_log.pos = p + 1;
     msm_log.magic = MSM_LOG_MAGIC;
+    if (tlm_ring) {
+        p = tlm_k->pos;
+        tlm_ring[p % TLM_RING_SIZE] = c;
+        tlm_k->pos = p + 1;
+    }
+}
+
+/* Attach to the loader's telemetry block and replay what is logged so far. */
+static void tlm_attach(void)
+{
+    uint32_t pa = 0, i, n;
+    vm_offset_t va;
+
+    if (!PE_parse_boot_argn("tlm", &pa, sizeof(pa)) || !pa || (pa & PAGE_MASK))
+        return;
+    va = ml_io_map(pa, TLM_RING + TLM_RING_SIZE);
+    if (!va || *(volatile uint32_t *)va != TLM_MAGIC ||
+        *(volatile uint32_t *)(va + 4) != TLM_VERSION)
+        return;
+    tlm_k = (struct tlm_kern *)(va + TLM_REC + 0x60);
+    tlm_k->pos = 0;
+    tlm_k->ticks = 0;
+    tlm_k->stage = 0;
+    n = msm_log.pos < MSM_LOG_SIZE ? msm_log.pos : MSM_LOG_SIZE;
+    for (i = msm_log.pos - n; i != msm_log.pos; i++)
+        ((volatile char *)(va + TLM_RING))[(i - (msm_log.pos - n)) % TLM_RING_SIZE] =
+            msm_log.buf[i % MSM_LOG_SIZE];
+    tlm_k->pos = n;
+    tlm_k->magic = TLM_K_MAGIC;
+    tlm_ring = (volatile char *)(va + TLM_RING);
+    tlm_stage(1);
+    kprintf(KPRINTF_PREFIX "telemetry at PA 0x%x, console mirrored\n", pa);
 }
 
 /* Clean the log to RAM, so a RAM dump after a watchdog reset can read it. */
@@ -357,6 +425,8 @@ void TouchPad_uart_init(void)
     gTouchPadqGICDistributerBase = ml_io_map(MSM_GIC_DIST_BASE, PAGE_SIZE);
     gTouchpadqGICCPUBase = ml_io_map(MSM_GIC_CPU_BASE, PAGE_SIZE);
     gTouchPadTimerBase = ml_io_map(MSM_TMR_BASE, PAGE_SIZE);
+    if (!tlm_k)
+        tlm_attach();
 }
 
 /*
@@ -393,6 +463,7 @@ void TouchPad_framebuffer_init(void)
     else
         initialize_screen((void *) &PE_state.video, kPETextMode);
 
+    tlm_stage(2);
     kprintf(KPRINTF_PREFIX "framebuffer %lux%lu %u bpp, PA 0x%lx -> VA 0x%lx\n",
             PE_state.video.v_width, PE_state.video.v_height, depth,
             (unsigned long)pa, (unsigned long)va);

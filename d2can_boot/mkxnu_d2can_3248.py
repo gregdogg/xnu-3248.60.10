@@ -5,13 +5,18 @@ ARM kernel built from this tree on the Samsung SGH-I747M (d2can, MSM8960).
     fastboot boot out/xnu-d2can-3248.img      (or flash it to BOOT)
 
 aboot loads the boot image's "kernel" (a small inflate stub) at 0x80208000 and its
-"ramdisk" (the zlib-compressed XNU memory image) at 0x82200000, then jumps to the
+"ramdisk" (the zlib-compressed XNU memory image) as high as it fits below the
+fallback framebuffer (the address is in the boot image header), then jumps to the
 stub with the MMU off. The stub inflates the image to its physical addresses and
 jumps to the trampoline, which fills boot_args Video from the live MDP4 DMA_P
 scanout aboot left running and enters XNU like iBoot would (MMU off, r0 =
 boot_args, physical).
 
-Memory image, from PHYS (0x80300000; aboot owns 0x80000000..0x80300000):
+RAM window: PHYS (0x80300000; aboot owns 0x80000000..0x80300000) up to
+PHYS + MEMSIZE = 0x88600000, just below Samsung's sec_log at 0x88600008. With the
+fallback framebuffer its top 4 MB are kept from XNU (see Telemetry).
+
+Memory image, from PHYS:
     kernel segments    VA 0x80001000.. -> PA VA - VIRT + PHYS (from the Mach-O)
     DeviceTree         page aligned after the kernel's last segment
     boot_args          one page
@@ -31,13 +36,31 @@ squares near the bottom (1..15, arm_init checkpoints) and its text console. The
 kernel also keeps a RAM log ring at the address printed as log= (same layout as
 the shim's exy_log).
 
+Telemetry (--tlm, default 0x88700000, in the carveout above the RAM window that a
+warm reset into TWRP leaves alone): the stub and the trampoline record a magic,
+a boot counter, stage progress, the raw MDP4 DMA_P registers, SCTLR/CPSR/r0-r2
+and the watchdog state at aboot handoff, sanity words (zlib header, Mach-O magic
+after inflating) and the framebuffer handed to XNU. XNU (boot-arg tlm=) maps the
+block once its board code starts and copies its console log there, since TWRP's
+own kernel overwrites XNU's RAM. The previous boot's record and log are kept
+too. Dump the block in TWRP and decode it with --decode (layout: TLM_* below).
+
+DMA_P fallback: if aboot's DMA_P buffer address is 0 or not in 0x8xxxxxxx (or
+lies in XNU's RAM, where the kernel would overwrite it), the stub points DMA_P at
+a cleared buffer in the top 4 MB of the RAM window (--no-fb-fallback: off). Raw
+values are logged either way. Whether the MDP picks up the new address depends
+on how aboot left it running.
+
 Usage: mkxnu_d2can_3248.py [--args "-v serial=3"] [--ramdisk root.hfs] [--stop] [-o out/xnu-d2can-3248.img]
        [--model iPod5,1] [--compatible "N78AP iPod5,1 AppleARM"] [--board-id N] [--chip-id N]
        [--prop /product:KEY=u32:N] [--dt DeviceTree.bin]
 
-Size limits: kernel + DeviceTree + ramdisk are inflated below the compressed copy at
-0x82200000 (about 25 MB of ramdisk with the 6.6 MB kernel), the compressed image must end
-by PHYS + MEMSIZE (about 9 MB), and the boot image must fit the 10 MB BOOT partition.
+Size limits: kernel + DeviceTree + ramdisk are inflated below the compressed copy, which
+sits at the top of the RAM window (about 110 MB of ramdisk with the default window), and
+the boot image must fit the 10 MB BOOT partition (so the compressed image is under 10 MB).
+
+Decode a telemetry dump (TWRP: dd if=/dev/mem bs=4096 skip=$((0x88700)) count=$((0x81))):
+       mkxnu_d2can_3248.py --decode tlm.bin
 """
 import argparse, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
@@ -49,16 +72,47 @@ INFLATE_C = os.path.join(HERE, "xnushim_d2can/inflate_stub.c")
 OUT = os.path.join(ROOT, "out/xnu-d2can-3248.img")
 
 PHYS, VIRT = 0x80300000, 0x80000000
-MEMSIZE = 0x02800000            # XNU RAM: 0x80300000..0x82B00000 (as mkxnu_d2can.py)
+MEMSIZE = 0x08300000            # RAM window 0x80300000..0x88600000 (/proc/iomem: RAM to 0x885fffff, sec_log at 0x88600008)
+KMEM = MEMSIZE                  # what XNU gets: the window less the fallback framebuffer (set in main)
 PAGE = 0x1000
 L1_ALIGN = 0x4000
 VM_INIT_RESERVE = 0x180000      # arm_vm_init: 2 L1 + identity/managed L2 + 1 MB L2 + vectors after top
-MDP_DMA_P = 0x05190000          # MDP4 DMA_P: +4 h << 16 | w, +8 buffer PA, +0xc stride
+MDP_DMA_P = 0x05190000          # MDP4 DMA_P: +0 config, +4 h << 16 | w, +8 buffer PA, +0xc stride
+KPSS_TMR = 0x0200A000           # KPSS timer block: WDT0_RST +0x38, EN +0x40, STS +0x44, BARK +0x4c, BITE +0x5c
+WDT_HZ = 32768                  # WDT0 counts the sleep clock
+
+# Fallback scanout buffer: top of the RAM window, kept from XNU. Defaults are d2can's panel.
+FB_RESERVE = 0x400000           # 4 MB >= 1280 rows * 2944 bytes
+FB_FALLBACK_PA = 0              # set in main(): PHYS + MEMSIZE - FB_RESERVE, or 0 = no fallback
+FB_DEFAULT_SIZE = (1280 << 16) | 720
+FB_DEFAULT_STRIDE = 720 * 4
+
+# Telemetry block (survives a warm reset into TWRP). Offsets are shared with
+# pexpert/arm/pe_apq8060.c (tlm_*) and decode_tlm().
+TLM_PA = 0x88700000
+TLM_MAGIC = 0x4D4C5458          # "XTLM"
+TLM_VERSION = 1
+TLM_REC, TLM_PREV = 0x100, 0x200            # current / previous boot record, 0x100 bytes each
+TLM_RING, TLM_PREV_RING = 0x1000, 0x41000   # current / previous XNU console log
+TLM_RING_SIZE = 0x40000
+TLM_SPAN = 0x81000
+# record fields
+R_STAGE, R_STAGES = 0x00, 0x04
+R_DMAP = 0x08                   # DMA_P +0, +4, +8, +0xc at handoff (4 words)
+R_SCTLR, R_CPSR, R_R0, R_R1, R_R2 = 0x18, 0x1C, 0x20, 0x24, 0x28
+R_WDT_EN, R_WDT_STS = 0x2C, 0x30
+R_ZIMG_WORD, R_KERN_WORD = 0x34, 0x38       # first word of the zlib image / of __TEXT after inflating
+R_DMAP8_STUB = 0x3C                         # DMA_P +8 after the stub's fallback check
+R_BOOT_ARGS, R_ENTRY, R_KLOG = 0x40, 0x44, 0x48
+R_FB_PA, R_FB_SRC = 0x4C, 0x50              # framebuffer handed to XNU; source: 0 none, 1 live, 2 fallback, 3 --fb
+R_K_MAGIC, R_K_STAGE, R_K_POS, R_K_TICKS = 0x60, 0x64, 0x68, 0x6C   # written by XNU
+K_MAGIC = 0x4E52454B            # "KERN"
+STAGES = {1: "stub entered", 2: "inflating", 3: "inflated", 4: "trampoline", 5: "video decided", 6: "entering XNU"}
+K_STAGES = {1: "telemetry attached", 2: "framebuffer init", 3: "interrupt controller", 4: "timebase", 5: "first timer tick"}
 
 # Android boot image, as mkxnu_d2can.py: aboot puts these where the stub expects them.
 STUB_PA = 0x80208000            # boot image "kernel"
 STUB_SP = 0x80207ff0
-ZIMG_PA = 0x82200000            # boot image "ramdisk": zlib image
 TAGS_PA = 0x80200100
 SECOND_PA = 0x81100000
 BOOT_PAGE = 2048
@@ -276,7 +330,7 @@ def dt_builtin():
               ("model", cstr("SGH-I747M")), ("#address-cells", u32s(1)), ("#size-cells", u32s(1))], [
         N([("name", cstr("chosen"))], [N([("name", cstr("memory-map"))])]),
         N([("name", cstr("options"))]),
-        N([("name", cstr("memory")), ("device_type", cstr("memory")), ("reg", u32s(PHYS, MEMSIZE))]),
+        N([("name", cstr("memory")), ("device_type", cstr("memory")), ("reg", u32s(PHYS, KMEM))]),
         N([("name", cstr("cpus")), ("#address-cells", u32s(1)), ("#size-cells", u32s(0))], [cpu0]),
         N([("name", cstr("arm-io")), ("compatible", b"msm8960-io\0arm-io\0"), ("device_type", cstr("soc")),
            ("#address-cells", u32s(1)), ("#size-cells", u32s(1)), ("ranges", u32s(0, 0, 0x10000000)),
@@ -377,6 +431,7 @@ def assemble(src, base):
 
 
 # Paints band r0 (0..15, panel height / 16 each) with colour r1 on the live DMA_P framebuffer.
+# Clobbers r0-r3; needs sp.
 BEACON = f"""
 beacon:
 \tpush\t{{r4-r6, lr}}
@@ -424,22 +479,128 @@ def band(n, color):
     return f"\tmov\tr0, #{n}\n\tldr\tr1, ={color:#x}\n\tbl\tbeacon\n"
 
 
-def trampoline(ba_phys, entry_phys, display, live_fb, stop):
-    """MMU off, physical. Fill boot_args Video from DMA_P, then r0 = boot_args, enter XNU."""
-    ram_lo, ram_hi = PHYS, PHYS + MEMSIZE
-    fill = f"""
+def tlm_on():
+    return TLM_PA != 0
+
+
+def stage(n):
+    """Record stage n (1..15) in the telemetry block. Clobbers r0-r3."""
+    return f"\tmov\tr0, #{n}\n\tbl\ttlm_stage\n" if tlm_on() else ""
+
+
+def tlm_store(off, reg, scratch="r12"):
+    """Store reg in the current record at off (no cache clean: the next stage() cleans)."""
+    return f"\tldr\t{scratch}, ={TLM_PA:#x}\n\tstr\t{reg}, [{scratch}, #{TLM_REC + off:#x}]\n" if tlm_on() else ""
+
+
+def helpers():
+    """Routines shared by the stub and the trampoline (each has its own copy)."""
+    out = BEACON
+    if tlm_on():
+        out += f"""
+@ tlm_stage: r0 = stage. Records it and cleans the header + current record to RAM
+@ (no-op with the MMU off at handoff; matters if aboot left the D-cache on). Clobbers r0-r3.
+tlm_stage:
+\tldr\tr3, ={TLM_PA:#x}
+\tstr\tr0, [r3, #{TLM_REC + R_STAGE:#x}]
+\tmov\tr1, #1
+\tldr\tr2, [r3, #{TLM_REC + R_STAGES:#x}]
+\torr\tr2, r2, r1, lsl r0
+\tstr\tr2, [r3, #{TLM_REC + R_STAGES:#x}]
+\tadd\tr2, r3, #{TLM_REC + 0x100:#x}
+1:\tmcr\tp15, 0, r3, c7, c10, 1
+\tadd\tr3, r3, #32
+\tcmp\tr3, r2
+\tblo\t1b
+\tdsb
+\tbx\tlr
+\t.ltorg
+"""
+    if FB_FALLBACK_PA:
+        lo, hi = PHYS, PHYS + KMEM
+        out += f"""
+@ fbfix: make DMA_P scan out a buffer we may draw to. r0 = 0: any 0x8xxxxxxx buffer will do
+@ (stub, before inflating); r0 = 1: also refuse one overlapping XNU's RAM. Otherwise point
+@ DMA_P at the cleared fallback buffer (size/stride defaults if aboot left them 0).
+@ Clobbers r0-r3.
+fbfix:
+\tpush\t{{r4-r7, lr}}
 \tldr\tr2, ={MDP_DMA_P:#x}
+\tldr\tr3, [r2, #8]
+\tldr\tr5, [r2, #4]
+\tldr\tr6, [r2, #12]
+\tmov\tr7, r3, lsr #28
+\tcmp\tr7, #8
+\tbne\t1f
+\tmovs\tr7, r5, lsr #16\t\t@ height
+\tbeq\t1f
+\tcmp\tr6, #0
+\tbeq\t1f
+\tcmp\tr0, #0
+\tbeq\t9f
+\tmul\tr7, r6, r7
+\tadds\tr7, r3, r7\t\t@ buffer end
+\tbcs\t1f
+\tldr\tr1, ={hi:#x}
+\tcmp\tr3, r1
+\tbhs\t9f\t\t\t@ starts above XNU RAM
+\tldr\tr1, ={lo:#x}
+\tcmp\tr7, r1
+\tbls\t9f\t\t\t@ ends below it
+1:\tldr\tr3, ={FB_FALLBACK_PA:#x}
+\tldr\tr1, [r2, #8]
+\tcmp\tr1, r3
+\tbeq\t9f\t\t\t@ already switched
+\tmovs\tr7, r5, lsr #16
+\tldreq\tr5, ={FB_DEFAULT_SIZE:#x}
+\tstreq\tr5, [r2, #4]
+\tcmp\tr6, #0
+\tldreq\tr6, ={FB_DEFAULT_STRIDE:#x}
+\tstreq\tr6, [r2, #12]
+\tmov\tr7, r5, lsr #16
+\tmul\tr7, r6, r7\t\t@ bytes to clear
+\tldr\tr1, ={FB_RESERVE:#x}
+\tcmp\tr7, r1
+\tbhi\t9f\t\t\t@ aboot's geometry does not fit the reserve: leave DMA_P alone
+\tmov\tr0, r3
+\tmov\tr1, #0
+\tmov\tr7, r7, lsr #2
+2:\tstr\tr1, [r0], #4
+\tsubs\tr7, r7, #1
+\tbne\t2b
+\tdsb
+\tstr\tr3, [r2, #8]
+\tdsb
+9:\tpop\t{{r4-r7, pc}}
+\t.ltorg
+"""
+    return out
+
+
+def fbfix(check_ram):
+    return f"\tmov\tr0, #{1 if check_ram else 0}\n\tbl\tfbfix\n" if FB_FALLBACK_PA else ""
+
+
+def trampoline(ba_phys, entry_phys, display, live_fb, stop, klog=0, static_fb=None):
+    """MMU off, physical. Fill boot_args Video from DMA_P, then r0 = boot_args, enter XNU."""
+    ram_lo, ram_hi = PHYS, PHYS + KMEM
+    fill = f"""
+{fbfix(True)}\tldr\tr2, ={MDP_DMA_P:#x}
 \tldr\tr5, [r2, #8]\t\t@ buffer PA
 \tldr\tr6, [r2, #4]\t\t@ h << 16 | w
 \tldr\tr7, [r2, #12]\t\t@ stride in bytes
 \tmov\tr8, r6, lsl #16
 \tmov\tr8, r8, lsr #16\t\t@ width
 \tmov\tr9, r6, lsr #16\t\t@ height
-\tcmp\tr5, #0
-\tcmpne\tr8, #0
-\tcmpne\tr9, #0
+\tmov\tr10, r5, lsr #28
+\tcmp\tr10, #8\t\t\t@ DRAM is 0x8xxxxxxx: anything else is an IOVA or junk
+\tcmpeq\tr8, #0
 \tbeq\t8f
-\t@ the kernel uses [PHYS, PHYS+MEMSIZE) as RAM: a buffer there would be overwritten
+\tcmp\tr10, #8
+\tbne\t8f
+\tcmp\tr9, #0
+\tbeq\t8f
+\t@ the kernel uses [PHYS, PHYS+KMEM) as RAM: a buffer there would be overwritten
 \tmul\tr10, r7, r9
 \tadds\tr10, r5, r10\t\t@ end of the buffer
 \tbcs\t8f
@@ -466,23 +627,135 @@ def trampoline(ba_phys, entry_phys, display, live_fb, stop):
 \tstr\tr8, [r4, #0x20]\t@ Video.v_width
 \tstr\tr9, [r4, #0x24]\t@ Video.v_height
 \tstr\tr10, [r4, #0x28]\t@ Video.v_depth
-{band(3, 0xFF00FF00)}\tb\t9f
+{tlm_store(R_FB_PA, "r5")}\tldr\tr11, ={FB_FALLBACK_PA:#x}
+\tcmp\tr5, r11
+\tmoveq\tr11, #2
+\tmovne\tr11, #1
+{tlm_store(R_FB_SRC, "r11")}{band(3, 0xFF00FF00)}\tb\t9f
 8:
 {band(3, 0xFFFF0000)}""" if live_fb else ""
+    if static_fb and tlm_on():
+        fill = f"\tldr\tr5, ={static_fb[0]:#x}\n{tlm_store(R_FB_PA, 'r5')}\tmov\tr5, #3\n{tlm_store(R_FB_SRC, 'r5')}"
+    consts = ""
+    if tlm_on():
+        consts = "".join(f"\tldr\tr5, ={v:#x}\n{tlm_store(off, 'r5')}" for off, v in
+                         ((R_BOOT_ARGS, ba_phys), (R_ENTRY, entry_phys), (R_KLOG, klog)))
     return f"""
 \tcpsid\tif
 \tldr\tsp, ={STUB_SP:#x}
-{band(2, 0xFF0000FF)}\tldr\tr4, ={ba_phys:#x}
+{stage(4)}{consts}{band(2, 0xFF0000FF)}\tldr\tr4, ={ba_phys:#x}
 {fill}9:
-{"1:	wfi" + chr(10) + "	b	1b" if stop else ""}
-\tmov\tr0, r4
+{stage(5)}{"1:	wfi" + chr(10) + "	b	1b" if stop else ""}
+{stage(6)}\tmov\tr0, r4
 \tldr\tpc, ={entry_phys:#x}
 \t.ltorg
-{BEACON}"""
+{helpers()}"""
 
 
-def inflate_stub(tramp_phys, start_phys):
-    """Boot image "kernel": runs at STUB_PA, inflates ZIMG_PA to start_phys, jumps to the trampoline."""
+def stub_telemetry(zimg, build_id, wdt):
+    """Stub entry: rotate the previous boot's record and log, start a fresh record."""
+    if not tlm_on():
+        return ""
+    t = TLM_PA
+    arm_wdt = ""
+    if wdt:
+        ticks = wdt * WDT_HZ
+        arm_wdt = f"""
+\t@ --wdt: bite after {wdt} s unless XNU's timer tick pets it (warm reset; telemetry survives)
+\tldr\tr2, ={KPSS_TMR:#x}
+\tmov\tr3, #0
+\tstr\tr3, [r2, #0x40]
+\tmov\tr3, #1
+\tstr\tr3, [r2, #0x38]
+\tldr\tr3, ={ticks:#x}
+\tstr\tr3, [r2, #0x4c]
+\tstr\tr3, [r2, #0x5c]
+\tmov\tr3, #1
+\tstr\tr3, [r2, #0x40]
+"""
+    return f"""
+\tmov\tr9, r0\t\t\t@ aboot's r0-r2 (r1 machine type, r2 ATAGs)
+\tmov\tr10, r1
+\tmov\tr11, r2
+\tldr\tr12, ={t:#x}
+\tldr\tr4, ={TLM_MAGIC:#x}
+\tmov\tr6, #0
+\tldr\tr3, [r12]
+\tcmp\tr3, r4
+\tbne\t3f
+\tldr\tr3, [r12, #4]
+\tcmp\tr3, #{TLM_VERSION}
+\tbne\t3f
+\tadd\tr0, r12, #{TLM_REC:#x}\t@ keep the previous boot's record and log
+\tadd\tr1, r12, #{TLM_PREV:#x}
+\tmov\tr2, #0x100
+\tbl\ttlm_copy
+\tadd\tr0, r12, #{TLM_RING:#x}
+\tadd\tr1, r12, #{TLM_PREV_RING:#x}
+\tmov\tr2, #{TLM_RING_SIZE:#x}
+\tbl\ttlm_copy
+\tldr\tr6, [r12, #8]
+3:\tadd\tr6, r6, #1
+\tstr\tr4, [r12]
+\tmov\tr3, #{TLM_VERSION}
+\tstr\tr3, [r12, #4]
+\tstr\tr6, [r12, #8]\t\t@ boot counter
+\tldr\tr3, ={build_id & 0xFFFFFFFF:#x}
+\tstr\tr3, [r12, #12]
+\tadd\tr0, r12, #{TLM_REC:#x}
+\tmov\tr1, #0
+\tmov\tr2, #64
+4:\tstr\tr1, [r0], #4
+\tsubs\tr2, r2, #1
+\tbne\t4b
+\tldr\tr2, ={MDP_DMA_P:#x}
+\tldr\tr3, [r2]
+\tstr\tr3, [r12, #{TLM_REC + R_DMAP:#x}]
+\tldr\tr3, [r2, #4]
+\tstr\tr3, [r12, #{TLM_REC + R_DMAP + 4:#x}]
+\tldr\tr3, [r2, #8]
+\tstr\tr3, [r12, #{TLM_REC + R_DMAP + 8:#x}]
+\tldr\tr3, [r2, #12]
+\tstr\tr3, [r12, #{TLM_REC + R_DMAP + 12:#x}]
+\tmrc\tp15, 0, r3, c1, c0, 0
+\tstr\tr3, [r12, #{TLM_REC + R_SCTLR:#x}]
+\tmrs\tr3, cpsr
+\tstr\tr3, [r12, #{TLM_REC + R_CPSR:#x}]
+\tstr\tr9, [r12, #{TLM_REC + R_R0:#x}]
+\tstr\tr10, [r12, #{TLM_REC + R_R1:#x}]
+\tstr\tr11, [r12, #{TLM_REC + R_R2:#x}]
+\tldr\tr2, ={KPSS_TMR:#x}
+\tldr\tr3, [r2, #0x40]
+\tstr\tr3, [r12, #{TLM_REC + R_WDT_EN:#x}]
+\tldr\tr3, [r2, #0x44]
+\tstr\tr3, [r12, #{TLM_REC + R_WDT_STS:#x}]
+\tldr\tr2, ={zimg:#x}
+\tldr\tr3, [r2]
+\tstr\tr3, [r12, #{TLM_REC + R_ZIMG_WORD:#x}]
+{arm_wdt}{stage(1)}"""
+
+
+def dmap8_note():
+    """Record DMA_P +8 as the stub leaves it (after any fallback switch)."""
+    if not tlm_on():
+        return ""
+    return f"\tldr\tr2, ={MDP_DMA_P:#x}\n\tldr\tr3, [r2, #8]\n{tlm_store(R_DMAP8_STUB, 'r3')}"
+
+
+TLM_COPY = """
+@ tlm_copy: r0 = src, r1 = dst, r2 = bytes (multiple of 32). Keeps r4-r12.
+tlm_copy:
+\tpush\t{r4-r10, lr}
+1:\tldmia\tr0!, {r3-r10}
+\tstmia\tr1!, {r3-r10}
+\tsubs\tr2, r2, #32
+\tbne\t1b
+\tpop\t{r4-r10, pc}
+"""
+
+
+def inflate_stub(tramp_phys, start_phys, zimg, build_id=0, wdt=0):
+    """Boot image "kernel": runs at STUB_PA, inflates zimg to start_phys, jumps to the trampoline."""
     t = tools()
     with tempfile.TemporaryDirectory() as d:
         s, o_s, o_c, lds = (os.path.join(d, n) for n in ("e.S", "e.o", "c.o", "s.ld"))
@@ -496,21 +769,25 @@ def inflate_stub(tramp_phys, start_phys):
 _start:
 \tcpsid\tif
 \tldr\tsp, ={STUB_SP:#x}
-{band(0, 0xFFFFFFFF)}{PROBE}
-\tldr\tr4, ={tramp_phys:#x}
-\tldr\tr0, ={ZIMG_PA:#x}
+{stub_telemetry(zimg, build_id, wdt)}{fbfix(False)}{dmap8_note()}{band(0, 0xFFFFFFFF)}{PROBE}
+{stage(2)}\tldr\tr0, ={zimg:#x}
 \tldr\tr1, ={start_phys:#x}
-\tmov\tr2, r4
-\tblx\tinflate_boot
-{band(1, 0xFF00FF00)}
+\tadr\tr2, inflated
+\tblx\tinflate_boot\t\t@ ends with bx r2: it does not return
+inflated:
+\tldr\tsp, ={STUB_SP:#x}\t\t@ inflate_boot left its frame
+\tldr\tr2, ={start_phys:#x}
+\tldr\tr3, [r2]
+{tlm_store(R_KERN_WORD, "r3")}{stage(3)}{band(1, 0xFF00FF00)}
 \tmov\tr0, #0\t\t\t@ fresh code: drop stale I-cache / BTB before the jump
 \tmcr\tp15, 0, r0, c7, c5, 0
 \tmcr\tp15, 0, r0, c7, c5, 6
 \tdsb
 \tisb
+\tldr\tr4, ={tramp_phys:#x}
 \tbx\tr4
 \t.ltorg
-{BEACON}""")
+{helpers()}{TLM_COPY if tlm_on() else ""}""")
         subprocess.run([*t["asm"], s, "-o", o_s], check=True)
         subprocess.run([*t["cc"], "-Os", "-ffreestanding", "-fno-builtin", "-nostdlib", "-c",
                         INFLATE_C, "-o", o_c], check=True)
@@ -526,7 +803,7 @@ def boot_args(top, dt_phys, dt_len, cmdline, video):
     cmd_b = cmdline.encode()
     if len(cmd_b) >= 256:
         raise ValueError(f"boot-args too long ({len(cmd_b)} >= 256 bytes): {cmdline!r}")
-    ba = struct.pack("<HHIIII6IIII256s", 1, 2, VIRT, PHYS, MEMSIZE, top, *video,
+    ba = struct.pack("<HHIIII6IIII256s", 1, 2, VIRT, PHYS, KMEM, top, *video,
                      0, p2v(dt_phys), dt_len, cmd_b)
     assert len(ba) == 0x138
     return ba
@@ -556,10 +833,8 @@ def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, stat
     tr_phys = ba_phys + PAGE
     rd_phys = align(tr_phys + PAGE, PAGE)
     top = align(rd_phys + len(rd), L1_ALIGN)
-    assert top + VM_INIT_RESERVE <= PHYS + MEMSIZE, \
-        f"image top {top:#x} leaves no room for page tables below {PHYS + MEMSIZE:#x}"
-    assert top <= ZIMG_PA, (f"image top {top:#x} overlaps the compressed image at {ZIMG_PA:#x}: "
-                            f"kernel + DeviceTree + ramdisk must stay below it (ramdisk is {len(rd):#x} bytes)")
+    assert top + VM_INIT_RESERVE <= PHYS + KMEM, \
+        f"image top {top:#x} leaves no room for page tables below {PHYS + KMEM:#x}"
 
     dt = dt_emit(dt_fixup(dt_root, epoch, (rd_phys, len(rd)) if rd else None, ident, extra))
     assert len(dt) == dt_len
@@ -577,13 +852,15 @@ def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, stat
     display = 0 if "-v" in cmdline.split() else 1
     video = (static_fb[0], display, *static_fb[1:]) if static_fb else (0,) * 6
     put(ba_phys, boot_args(top, dt_phys, len(dt), cmdline, video))
-    tramp = assemble(trampoline(ba_phys, v2p(entry), display, live_fb and not static_fb, stop), tr_phys)
+    klog = v2p(syms["_msm_log"]) if "_msm_log" in syms else 0
+    tramp = assemble(trampoline(ba_phys, v2p(entry), display, live_fb and not static_fb, stop,
+                                klog=klog, static_fb=static_fb), tr_phys)
     assert len(tramp) <= PAGE, f"trampoline overflows a page ({len(tramp):#x})"
     put(tr_phys, tramp)
     put(rd_phys, rd)
 
     info = dict(start=start, entry=v2p(entry), dt=dt_phys, boot_args=ba_phys, tramp=tr_phys, top=top,
-                kend=kend, ram_end=PHYS + MEMSIZE)
+                kend=kend, ram_end=PHYS + KMEM)
     if rd:
         info["ramdisk"] = rd_phys
     if "_msm_log" in syms:
@@ -591,13 +868,22 @@ def build(kernel, dt_path, cmdline, ramdisk=None, stop=False, live_fb=True, stat
     return bytes(img), info, segs
 
 
-def boot_image(img, info, out):
+def boot_image(img, info, out, zimg=None, wdt=0, build_id=None):
     comp = zlib.compress(img, 9)
-    assert ZIMG_PA + len(comp) <= PHYS + MEMSIZE, \
-        f"compressed image ({len(comp):#x} bytes) runs past XNU RAM at {PHYS + MEMSIZE:#x}: shrink the ramdisk"
-    stub = inflate_stub(info["tramp"], info["start"])
+    # The compressed copy goes as high as it fits: the inflated image grows up from PHYS
+    # towards it. Below the fallback framebuffer, which the stub clears before inflating.
+    limit = FB_FALLBACK_PA or PHYS + MEMSIZE
+    if zimg is None:
+        zimg = (limit - len(comp)) & ~(PAGE - 1)
+    assert zimg % PAGE == 0 and zimg + len(comp) <= limit, \
+        f"compressed image {zimg:#x}+{len(comp):#x} runs past {limit:#x}"
+    assert info["top"] <= zimg, (f"image top {info['top']:#x} overlaps the compressed image at {zimg:#x}: "
+                                 f"kernel + DeviceTree + ramdisk must stay below it")
+    info["zimg"] = zimg
+    build_id = int(time.time()) if build_id is None else build_id
+    stub = inflate_stub(info["tramp"], info["start"], zimg, build_id, wdt)
     hdr = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!",
-                      len(stub), STUB_PA, len(comp), ZIMG_PA, 0, SECOND_PA, TAGS_PA, BOOT_PAGE, 0, 0,
+                      len(stub), STUB_PA, len(comp), zimg, 0, SECOND_PA, TAGS_PA, BOOT_PAGE, 0, 0,
                       b"XNU3248-D2CAN", b"", bytes(32), bytes(1024)).ljust(BOOT_PAGE, b"\0")
     body = hdr + stub.ljust(align(len(stub), BOOT_PAGE), b"\0") + comp.ljust(align(len(comp), BOOT_PAGE), b"\0")
     assert len(body) <= BOOT_PARTITION, f"image {len(body)} bytes exceeds the {BOOT_PARTITION}-byte BOOT partition"
@@ -655,8 +941,77 @@ def parse_prop(s):
     return (path, key, v)
 
 
+def decode_tlm(data, base=TLM_PA, out=sys.stdout):
+    """Print a telemetry dump (bytes starting at the block, as dd from /dev/mem gives them)."""
+    def w(off):
+        return struct.unpack_from("<I", data, off)[0] if off + 4 <= len(data) else None
+
+    def pr(*a):
+        print(*a, file=out)
+
+    if len(data) < TLM_PREV + 0x100:
+        pr(f"dump too short ({len(data)} bytes): need at least {TLM_PREV + 0x100:#x}")
+        return 1
+    if w(0) != TLM_MAGIC:
+        pr(f"no telemetry at {base:#x} (magic {w(0):#010x}, want {TLM_MAGIC:#010x}):"
+           " the stub never ran, or this is not the block")
+        return 1
+    pr(f"telemetry v{w(4)} at {base:#x}: boot #{w(8)}, image built "
+       f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(w(12)))}")
+    for title, rec, ring in (("current boot", TLM_REC, TLM_RING), ("previous boot", TLM_PREV, TLM_PREV_RING)):
+        r = lambda o: w(rec + o)
+        if title == "previous boot" and w(8) <= 1:
+            continue
+        pr(f"\n== {title} ==")
+        st, mask = r(R_STAGE), r(R_STAGES)
+        reached = [f"{n} {STAGES.get(n, '?')}" for n in range(1, 16) if mask & (1 << n)]
+        pr(f"  loader stage: {st} ({STAGES.get(st, '?')}); reached: {', '.join(reached) or 'none'}")
+        cfg, size, addr, stride = (r(R_DMAP + 4 * i) for i in range(4))
+        pr(f"  DMA_P at handoff: config {cfg:#010x} size {size:#010x} ({size & 0xFFFF}x{size >> 16})"
+           f" buffer {addr:#010x} stride {stride:#x}")
+        if addr >> 28 != 8 or not addr:
+            pr("    buffer is not in 0x8xxxxxxx: no bands could be drawn from it")
+        pr(f"  DMA_P +8 after the stub: {r(R_DMAP8_STUB):#010x}"
+           + ("  (the stub repointed DMA_P at its fallback buffer)" if r(R_DMAP8_STUB) != addr else ""))
+        sctlr = r(R_SCTLR)
+        pr(f"  SCTLR {sctlr:#010x} (M={sctlr & 1} C={sctlr >> 2 & 1} I={sctlr >> 12 & 1})  CPSR {r(R_CPSR):#010x}"
+           f"  r0 {r(R_R0):#x} r1 {r(R_R1):#x} r2 {r(R_R2):#x}")
+        pr(f"  WDT0_EN {r(R_WDT_EN):#x}  WDT0_STS {r(R_WDT_STS):#x}"
+           + ("  (aboot left the watchdog running)" if r(R_WDT_EN) & 1 else ""))
+        zw = r(R_ZIMG_WORD)
+        pr(f"  first word of the zlib image: {zw:#010x}" + ("" if zw & 0xFF == 0x78 else
+           "  (not a zlib header: aboot did not load the ramdisk at the header's address)"))
+        if mask & (1 << 3):
+            kw = r(R_KERN_WORD)
+            pr(f"  first word after inflating: {kw:#010x}" + ("" if kw == 0xFEEDFACE else "  (want 0xfeedface)"))
+        if mask & (1 << 4):
+            src = {0: "none", 1: "live DMA_P", 2: "fallback", 3: "--fb"}.get(r(R_FB_SRC), "?")
+            pr(f"  boot_args {r(R_BOOT_ARGS):#x}  entry {r(R_ENTRY):#x}  XNU log {r(R_KLOG):#x}"
+               f"  framebuffer {r(R_FB_PA):#x} ({src})")
+        if r(R_K_MAGIC) == K_MAGIC:
+            ks = r(R_K_STAGE)
+            pr(f"  XNU: stage {ks} ({K_STAGES.get(ks, '?')}), {r(R_K_TICKS)} timer ticks, {r(R_K_POS)} log bytes")
+            n = r(R_K_POS)
+            if ring + TLM_RING_SIZE <= len(data) and n:
+                buf = data[ring:ring + TLM_RING_SIZE]
+                if n <= TLM_RING_SIZE:
+                    text = buf[:n]
+                else:
+                    k = n % TLM_RING_SIZE
+                    text = buf[k:] + buf[:k]
+                pr("  --- XNU console log ---")
+                pr(text.decode("utf-8", "replace").rstrip())
+            elif n:
+                pr(f"  (log not in the dump: dump {ring + TLM_RING_SIZE:#x} bytes or more)")
+        elif mask & (1 << 6):
+            pr("  XNU never attached to the telemetry block (it stopped before its board code ran)")
+    return 0
+
+
 def main():
-    global MEMSIZE
+    global MEMSIZE, KMEM, FB_FALLBACK_PA, TLM_PA
+    if len(sys.argv) >= 3 and sys.argv[1] == "--decode":
+        sys.exit(decode_tlm(open(sys.argv[2], "rb").read()))
     selftest()
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--kernel", default=KERNEL, help="XNU Mach-O (default: this tree's DEVELOPMENT build)")
@@ -667,7 +1022,18 @@ def main():
     ap.add_argument("--ramdisk", help="raw HFS+ image to boot as root (adds rd=md0)")
     ap.add_argument("--normal-boot", action="store_true", help="with --ramdisk: rootdev=md0 instead of rd=md0")
     ap.add_argument("--memsize", type=lambda s: int(s, 0), default=MEMSIZE,
-                    help=f"XNU RAM from {PHYS:#x}, a multiple of 1 MB (default {MEMSIZE:#x})")
+                    help=f"RAM window from {PHYS:#x}, a multiple of 1 MB (default {MEMSIZE:#x}); "
+                         "XNU gets it less the 4 MB fallback framebuffer")
+    ap.add_argument("--tlm", type=lambda s: int(s, 0), default=TLM_PA,
+                    help=f"telemetry block address, outside the RAM window; 0 = off (default {TLM_PA:#x})")
+    ap.add_argument("--no-fb-fallback", action="store_true",
+                    help="do not repoint DMA_P at a buffer of ours when aboot's is unusable")
+    ap.add_argument("--wdt", type=int, default=0, metavar="SECONDS",
+                    help="arm the KPSS watchdog in the stub (1..31 s): a hang before XNU's timer tick "
+                         "pets it ends in a warm reset, so telemetry can be read (default: off)")
+    ap.add_argument("--zimg", type=lambda s: int(s, 0), help="load address of the compressed image "
+                    "(default: top of the RAM window)")
+    ap.add_argument("--decode", metavar="DUMP", help="decode a telemetry dump and exit (first argument)")
     ap.add_argument("--fb", type=parse_fb, metavar="PA,W,H,STRIDE,BPP",
                     help="fixed framebuffer instead of reading the live DMA_P registers")
     ap.add_argument("--no-fb", action="store_true", help="no framebuffer console (RAM log only)")
@@ -685,9 +1051,20 @@ def main():
     if a.memsize % 0x100000:
         ap.error("--memsize must be a multiple of 1 MB (locore.s maps 1 MB sections)")
     MEMSIZE = a.memsize
+    if not 0 <= a.wdt <= 31:
+        ap.error("--wdt: 0..31 seconds (WDT0 bite time is 20 bits of 32768 Hz)")
+    live = not a.no_fb and not a.fb
+    FB_FALLBACK_PA = PHYS + MEMSIZE - FB_RESERVE if live and not a.no_fb_fallback else 0
+    KMEM = MEMSIZE - (FB_RESERVE if FB_FALLBACK_PA else 0)
+    TLM_PA = a.tlm
+    if TLM_PA and (TLM_PA % PAGE or not (TLM_PA >= PHYS + MEMSIZE or TLM_PA + TLM_SPAN <= STUB_PA - 0x8000)):
+        ap.error(f"--tlm {TLM_PA:#x}: needs a page-aligned {TLM_SPAN:#x}-byte block outside "
+                 f"{PHYS:#x}..{PHYS + MEMSIZE:#x} and the boot image")
     if not os.path.exists(a.kernel):
         sys.exit(f"{a.kernel}: not found; build the kernel first")
     args = a.args + ((" rootdev=md0" if a.normal_boot else " rd=md0") if a.ramdisk else "")
+    if TLM_PA:
+        args += f" tlm={TLM_PA:#x}"
     ident = dict(IDENTITY, board_id=a.board_id, chip_id=a.chip_id)
     extra = list(a.prop)
     if a.model:
@@ -699,7 +1076,7 @@ def main():
                             ident=ident, extra=extra)
     for name, va, vs, _, _ in segs:
         print(f"  {name:<16} VA {va:#010x}..{va + vs:#010x}  PA {v2p(va):#010x}")
-    boot_image(img, info, a.o)
+    boot_image(img, info, a.o, zimg=a.zimg, wdt=a.wdt)
     print(" ".join(f"{k}={v:#x}" for k, v in info.items()), f"size={len(img):#x}", f"args={args!r}")
 
 
