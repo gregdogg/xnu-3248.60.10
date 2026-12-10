@@ -401,6 +401,16 @@ void lck_rw_unlock_exclusive(lck_rw_t * lck)
         panic("lck_rw_unlock_exclusive(): lock held in mode: %d\n", ret);
 }
 
+void lck_rw_unlock(lck_rw_t * lck, lck_rw_type_t lck_rw_type)
+{
+    if (lck_rw_type == LCK_RW_TYPE_SHARED)
+        lck_rw_unlock_shared(lck);
+    else if (lck_rw_type == LCK_RW_TYPE_EXCLUSIVE)
+        lck_rw_unlock_exclusive(lck);
+    else
+        panic("lck_rw_unlock(): Invalid RW lock type: %d\n", lck_rw_type);
+}
+
 void lck_rw_lock_shared_gen(lck_rw_t * lck)
 {
     int i;

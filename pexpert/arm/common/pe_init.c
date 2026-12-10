@@ -300,3 +300,41 @@ boolean_t PE_reboot_on_panic(void)
         return FALSE;
     }
 }
+
+/*
+ * Timebase callback KPI.  The ARM timebase runs at
+ * gPEClockFrequencyInfo.timebase_frequency_hz (set by each SoC's timer
+ * init), so the callback gets that rate as num/den = hz/1.
+ */
+static timebase_callback_func gTimebaseCallback;
+
+void PE_register_timebase_callback(timebase_callback_func callback)
+{
+    gTimebaseCallback = callback;
+
+    PE_call_timebase_callback();
+}
+
+void PE_call_timebase_callback(void)
+{
+    struct timebase_freq_t timebase_freq;
+
+    timebase_freq.timebase_num = gPEClockFrequencyInfo.timebase_frequency_hz;
+    timebase_freq.timebase_den = 1;
+
+    if (gTimebaseCallback)
+        gTimebaseCallback(&timebase_freq);
+}
+
+/*
+ * The default (non-functional) PE_poll_input handler.  Keyboard drivers
+ * may replace it with their polled-mode input function; the kernel
+ * debugger calls it to poll for input.
+ */
+static int PE_stub_poll_input(__unused unsigned int options, char *c)
+{
+    *c = 0xff;
+    return 1;                   /* 0 for success, 1 for unsupported */
+}
+
+int (*PE_poll_input)(unsigned int options, char *c) = PE_stub_poll_input;

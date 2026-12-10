@@ -45,8 +45,10 @@ _memset:
 	b		Lbzeroengine
 
 	.globl _bzero
-/* void bzero(void *ptr, size_t len); */
+	.globl ___bzero
+/* void bzero(void *ptr, size_t len); __bzero is the exported KPI alias. */
 _bzero:
+___bzero:
 	/* zero out r2 so we can be just like memset(0) */
 	mov		r2, #0
 

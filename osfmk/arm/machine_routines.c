@@ -556,6 +556,29 @@ ml_phys_read_write_comb_gen(unsigned long long, unsigned long long, vm_offset_t,
 ml_phys_read_write_comb_gen(unsigned long long, unsigned long long, addr64_t, _double_64)
 
 /*
+ * ml_probe_read: read a word at physical address paddr (exported KPI).
+ * ml_phys_read() goes through the kernel's linear map of RAM, so only
+ * addresses inside physical memory can be read; anything else (device
+ * space, a word crossing a page) is refused rather than faulting.
+ */
+boolean_t ml_probe_read(vm_offset_t paddr, unsigned int *val)
+{
+    if ((paddr & 3) || (PAGE_SIZE - (paddr & PAGE_MASK)) < 4)
+        return FALSE;
+    if (paddr < gPhysBase || paddr - gPhysBase > gPhysSize - 4)
+        return FALSE;
+    *val = ml_phys_read(paddr);
+    return TRUE;
+}
+
+/* current_act: exported KPI name for current_thread(). */
+thread_t current_act(void);
+thread_t current_act(void)
+{
+    return current_thread();
+}
+
+/*
  * XNU-3248 machine interfaces.  These replace stubs.s entries that would
  * have panicked (several are reachable from user space or from spin loops).
  */
