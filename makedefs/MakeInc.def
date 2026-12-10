@@ -142,8 +142,14 @@ CFLAGS_DEVELOPMENTARM		= -O0
 CFLAGS_DEBUGARM			= -O0
 CFLAGS_PROFILEARM		= -O0
 
+#
+# Not -pie: the ARM loader (m0xnu mkxnu.py) loads the kernel at its link
+# address and nothing slides it, so no rebase info is needed.  A static,
+# non-PIE link resolves the absolute addresses the ARM assembly keeps in
+# __TEXT (exception vector table, ldr =sym literal pools) at link time;
+# with -pie ld rejects each one as an illegal text relocation.
+#
 LDFLAGS_KERNEL_DEVELOPMENTARM = \
-	-Wl,-pie \
 	-Wl,-static \
 	-Wl,-seg_page_size,__TEXT,0x1000 \
 	-Wl,-sectalign,__DATA,__const,0x1000 \
