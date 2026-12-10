@@ -686,3 +686,92 @@ void sleh_undef(arm_saved_state_t * state)
      */
     return;
 }
+
+/*
+ * System call and Mach trap arguments, 32-bit iOS armv7 ABI (iOS 9.3.5
+ * libsystem_kernel): stubs with more than four argument words do
+ *
+ *      mov  r12, sp
+ *      push {r4, r5, r6, r8}
+ *      ldm  r12, {r4, r5, r6, r8}
+ *      mov  r12, #<number>         @ BSD: > 0; Mach trap: < 0
+ *      svc  #0x80
+ *
+ * so argument words 0-3 are in r0-r3, words 4-7 in r4, r5, r6, r8 (r7, the
+ * frame pointer, is skipped), and word 8 on lie on the caller's stack above
+ * the four words the ldm consumed: saved sp + 16 (the push) + 16. 64-bit
+ * arguments take two consecutive words, without alignment padding (Darwin
+ * armv7 aligns 64-bit types to 4), which matches the kernel's 32-bit
+ * syscall_arg_t and the unpadded mach_traps.h argument structures.
+ */
+#define ARM_SYSCALL_REG_WORDS           8
+#define ARM_SYSCALL_STACK_WORDS_OFFSET  32
+
+static const uint8_t arm_syscall_arg_regs[ARM_SYSCALL_REG_WORDS] = { 0, 1, 2, 3, 4, 5, 6, 8 };
+
+/*
+ * Copy argument words [first, first + nwords) to out. first is 1 for the
+ * indirect syscall (r0 holds the number). Returns 0 or EFAULT.
+ */
+int arm_get_syscall_words(arm_saved_state_t *state, unsigned int first,
+                          unsigned int nwords, uint32_t *out)
+{
+    unsigned int i = 0, w = first;
+
+    for (; i < nwords && w < ARM_SYSCALL_REG_WORDS; i++, w++)
+        out[i] = state->r[arm_syscall_arg_regs[w]];
+    if (i < nwords) {
+        user_addr_t from = (user_addr_t)state->sp + ARM_SYSCALL_STACK_WORDS_OFFSET +
+                           (w - ARM_SYSCALL_REG_WORDS) * sizeof(uint32_t);
+        if (copyin(from, (char *)&out[i], (nwords - i) * sizeof(uint32_t)) != 0)
+            return 14;  /* EFAULT */
+    }
+    return 0;
+}
+
+#include <kern/syscall_sw.h>
+#include <mach/exception_types.h>
+
+#define ARM_MACH_TRAP_MAX_WORDS 16
+
+extern void mach_syscall_trace(arm_saved_state_t *state);
+
+/*
+ * Mach trap (r12 = -number), called by fleh_swi with interrupts enabled.
+ * Returns to user space through thread_exception_return().
+ */
+void arm_mach_syscall(arm_saved_state_t *state)
+{
+    int trapno = -(int)state->r[12];
+    const mach_trap_t *trap;
+    uint32_t args[ARM_MACH_TRAP_MAX_WORDS + 1];   /* + the r7 pad word */
+    unsigned int nwords;
+
+    if (trapno <= 0 || trapno >= MACH_TRAP_TABLE_COUNT ||
+        mach_trap_table[trapno].mach_trap_function == (kern_return_t (*)(void *))kern_invalid) {
+        doexception(EXC_SYSCALL, trapno, 1);
+        /* NOTREACHED */
+    }
+    trap = &mach_trap_table[trapno];
+
+    nwords = trap->mach_trap_u32_words;
+    if (nwords > ARM_MACH_TRAP_MAX_WORDS)
+        panic("arm_mach_syscall: trap %d takes %u words", trapno, nwords);
+    if (nwords && arm_get_syscall_words(state, 0, nwords, args) != 0) {
+        state->r[0] = KERN_INVALID_ADDRESS;
+    } else {
+        /*
+         * Without U32 munging, mach_traps.h puts PAD_ARG_8 (the saved r7
+         * slot) in front of the 8th argument word, so every trap struct
+         * of more than 7 words has a hole at word 7.
+         */
+        if (nwords > 7) {
+            memmove(&args[8], &args[7], (nwords - 7) * sizeof(uint32_t));
+            args[7] = 0;
+        }
+        state->r[0] = (uint32_t)trap->mach_trap_function((void *)args);
+    }
+    mach_syscall_trace(state);
+    thread_exception_return();
+    /* NOTREACHED */
+}

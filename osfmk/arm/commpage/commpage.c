@@ -41,6 +41,8 @@
 #include <vm/vm_kern.h>
 #include <machine/cpu_capabilities.h>
 
+extern uint64_t max_mem;
+
 void *common_page_ptr = NULL;
 decl_simple_lock_data(static,commpage_active_cpus_lock)
 
@@ -51,7 +53,9 @@ void commpage_update_active_cpus(void)
 
     /* Lock the lock and update the global page value */
     simple_lock(&commpage_active_cpus_lock);
-    *(uint32_t*)_COMM_PAGE_NCPUS = processor_avail_count;
+    /* NCPUS is byte 2 of CPU_CAPABILITIES: byte stores, the shifts follow at 0x24. */
+    *(volatile uint8_t*)_COMM_PAGE_NCPUS = (uint8_t)processor_avail_count;
+    *(volatile uint8_t*)_COMM_PAGE_ACTIVE_CPUS = (uint8_t)processor_avail_count;
 
     /* Done. */
     simple_unlock(&commpage_active_cpus_lock);
@@ -72,22 +76,27 @@ void commpage_update_atm_diagnostic_config(__unused uint32_t diagnostic_config)
 
 void commpage_populate(void)
 {
-    uint64_t ram_size;
-
     /* Map the commonpage first. */
     pmap_create_sharedpage();
 
     /* Set the commonpage PtrValue. */
     common_page_ptr = (void*)_COMM_PAGE_BASE_ADDRESS;
 
-    /* Get the ram size */
-    ram_size = ml_cpu_cache_size(0);
-
-    /* Start stuffing things into the commonpage. */
-    *(uint32_t*)_COMM_PAGE_CPUFAMILY = CPUFAMILY_ARM_13;     /* Cortex-A8 */
-    *(uint16_t*)_COMM_PAGE_MYSTERY_VALUE = 3;                /* It's a mystery! */
-    *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = kUP;           /* No capabilities, UP system. */
-    *(uint64_t*)_COMM_PAGE_MEMORY_SIZE = ram_size;           /* Set our ram size */
+    /*
+     * The page is zeroed by pmap_create_sharedpage(): TIMEOFDAY_DATA,
+     * TIMEBASE_OFFSET and USER_TIMEBASE stay 0, so libSystem takes the
+     * gettimeofday() syscall and the mach_absolute_time() trap (r12 = -3).
+     */
+    *(uint32_t*)_COMM_PAGE_CPU_CAPABILITIES = kUP | (1u << kNumCPUsShift);
+    *(uint16_t*)_COMM_PAGE_VERSION = _COMM_PAGE_THIS_VERSION;
+    *(uint8_t*)_COMM_PAGE_USER_PAGE_SHIFT_32 = PAGE_SHIFT;
+    *(uint8_t*)_COMM_PAGE_USER_PAGE_SHIFT_64 = PAGE_SHIFT;
+    *(uint8_t*)_COMM_PAGE_KERNEL_PAGE_SHIFT = PAGE_SHIFT;    /* libsyscall vm_page_size */
+    *(uint16_t*)_COMM_PAGE_CACHE_LINESIZE = 64;              /* Krait */
+    *(uint8_t*)_COMM_PAGE_PHYSICAL_CPUS = 1;
+    *(uint8_t*)_COMM_PAGE_LOGICAL_CPUS = 1;
+    *(uint64_t*)_COMM_PAGE_MEMORY_SIZE = max_mem;
+    *(uint32_t*)_COMM_PAGE_CPUFAMILY = CPUFAMILY_ARM_13;     /* Cortex-A8 class */
 
     /* Update CPU count */
     simple_lock_init(&commpage_active_cpus_lock, 0);
@@ -100,16 +109,12 @@ void commpage_populate(void)
     return;
 }
 
-void commpage_set_timestamp(uint64_t tbr, uint64_t secs, uint32_t ticks_per_sec)
+void commpage_set_timestamp(__unused uint64_t tbr, __unused uint64_t secs, __unused uint32_t ticks_per_sec)
 {
-    assert(common_page_ptr);
-
-    /* Update the timestamp value. */
-    commpage_timeofday_data_t* tofd = (commpage_timeofday_data_t*)_COMM_PAGE_TIMEOFDAY_DATA;
-
-    tofd->TimeBase = tbr;
-    tofd->TimeStamp_sec = secs;
-    tofd->TimeBaseTicks_per_sec = 0;
-
-    return;
+    /*
+     * The commpage gettimeofday() data stays all zero: iOS 9 libSystem then
+     * makes the gettimeofday() syscall, which needs no layout agreement.
+     */
+    if (common_page_ptr)
+        bzero((void *)_COMM_PAGE_TIMEOFDAY_DATA, 0x40);
 }

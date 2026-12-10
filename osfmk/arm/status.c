@@ -423,10 +423,10 @@ uint64_t thread_adjuserstack(thread_t thread, int adj)
  *
  * Set the user pc/entrypoint.
  */
-void thread_setentrypoint(thread_t thread, uint32_t entry)
+void thread_setentrypoint(thread_t thread, mach_vm_offset_t entry)
 {
     assert(thread);
-    thread->machine.user_regs.pc = entry;
+    thread->machine.user_regs.pc = CAST_DOWN(unsigned int, entry);
 
     return;
 }

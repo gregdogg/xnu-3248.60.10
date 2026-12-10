@@ -125,6 +125,23 @@ vm_size_t        upl_offset_to_pagelist = 0;
 ipc_port_t	dynamic_pager_control_port=NULL;
 
 /*
+ * mach_vm_* interfaces take 64-bit addresses and sizes even from 32-bit
+ * tasks.  Where vm_map_offset_t is narrower (armv7), refuse any range that
+ * does not fit below 2^32 instead of letting it truncate silently onto
+ * some other part of the address space.  Compiles away where the widths
+ * match.
+ */
+static inline boolean_t
+mach_vm_range_fits(mach_vm_offset_t addr, mach_vm_size_t size)
+{
+	const mach_vm_offset_t vmmax = (mach_vm_offset_t)(vm_map_offset_t)-1;
+
+	if (sizeof(vm_map_offset_t) >= sizeof(mach_vm_offset_t))
+		return TRUE;
+	return (addr <= vmmax) && (size <= vmmax - addr + 1);
+}
+
+/*
  *	mach_vm_allocate allocates "zero fill" memory in the specfied
  *	map.
  */
@@ -146,6 +163,8 @@ mach_vm_allocate(
 
 	if (map == VM_MAP_NULL)
 		return(KERN_INVALID_ARGUMENT);
+	if (!mach_vm_range_fits((flags & VM_FLAGS_ANYWHERE) ? 0 : *addr, size))
+		return KERN_NO_SPACE;
 	if (size == 0) {
 		*addr = 0;
 		return(KERN_SUCCESS);
@@ -272,6 +291,8 @@ mach_vm_deallocate(
 	mach_vm_offset_t	start,
 	mach_vm_size_t	size)
 {
+	if (!mach_vm_range_fits(start, size))
+		return KERN_INVALID_ADDRESS;
 	if ((map == VM_MAP_NULL) || (start + size < start))
 		return(KERN_INVALID_ARGUMENT);
 
@@ -324,6 +345,8 @@ mach_vm_inherit(
 	mach_vm_size_t	size,
 	vm_inherit_t		new_inheritance)
 {
+	if (!mach_vm_range_fits(start, size))
+		return KERN_INVALID_ADDRESS;
 	if ((map == VM_MAP_NULL) || (start + size < start) ||
 	    (new_inheritance > VM_INHERIT_LAST_VALID))
                 return(KERN_INVALID_ARGUMENT);
@@ -380,6 +403,8 @@ mach_vm_protect(
 	boolean_t		set_maximum,
 	vm_prot_t		new_protection)
 {
+	if (!mach_vm_range_fits(start, size))
+		return KERN_INVALID_ADDRESS;
 	if ((map == VM_MAP_NULL) || (start + size < start) ||
 	    (new_protection & ~(VM_PROT_ALL | VM_PROT_COPY)))
 		return(KERN_INVALID_ARGUMENT);
@@ -442,6 +467,8 @@ mach_vm_machine_attribute(
 {
 	if ((map == VM_MAP_NULL) || (addr + size < addr))
 		return(KERN_INVALID_ARGUMENT);
+	if (!mach_vm_range_fits(addr, size))
+		return KERN_INVALID_ADDRESS;
 
 	if (size == 0)
 		return KERN_SUCCESS;
@@ -509,6 +536,8 @@ mach_vm_read(
 {
 	kern_return_t	error;
 	vm_map_copy_t	ipc_address;
+	if (!mach_vm_range_fits(addr, size))
+		return KERN_INVALID_ADDRESS;
 
 	if (map == VM_MAP_NULL)
 		return(KERN_INVALID_ARGUMENT);
@@ -608,7 +637,10 @@ mach_vm_read_list(
 		map_addr = (vm_map_address_t)(data_list[i].address);
 		map_size = (vm_map_size_t)(data_list[i].size);
 
-		if(map_size != 0) {
+		if (!mach_vm_range_fits(data_list[i].address,
+		    data_list[i].size)) {
+			error = KERN_INVALID_ADDRESS;
+		} else if(map_size != 0) {
 			error = vm_map_copyin(map,
 					map_addr,
 					map_size,
@@ -673,7 +705,10 @@ vm_read_list(
 		map_addr = (vm_map_address_t)(data_list[i].address);
 		map_size = (vm_map_size_t)(data_list[i].size);
 
-		if(map_size != 0) {
+		if (!mach_vm_range_fits(data_list[i].address,
+		    data_list[i].size)) {
+			error = KERN_INVALID_ADDRESS;
+		} else if(map_size != 0) {
 			error = vm_map_copyin(map,
 					map_addr,
 					map_size,
@@ -717,6 +752,9 @@ mach_vm_read_overwrite(
 {
 	kern_return_t	error;
 	vm_map_copy_t	copy;
+	if (!mach_vm_range_fits(address, size) ||
+	    !mach_vm_range_fits(data, size))
+		return KERN_INVALID_ADDRESS;
 
 	if (map == VM_MAP_NULL)
 		return(KERN_INVALID_ARGUMENT);
@@ -794,6 +832,8 @@ mach_vm_write(
 {
 	if (map == VM_MAP_NULL)
 		return KERN_INVALID_ARGUMENT;
+	if (!mach_vm_range_fits(address, size))
+		return KERN_INVALID_ADDRESS;
 
 	return vm_map_copy_overwrite(map, (vm_map_address_t)address,
 		(vm_map_copy_t) data, FALSE /* interruptible XXX */);
@@ -838,6 +878,9 @@ mach_vm_copy(
 {
 	vm_map_copy_t copy;
 	kern_return_t kr;
+	if (!mach_vm_range_fits(source_address, size) ||
+	    !mach_vm_range_fits(dest_address, size))
+		return KERN_INVALID_ADDRESS;
 
 	if (map == VM_MAP_NULL)
 		return KERN_INVALID_ARGUMENT;
@@ -911,11 +954,14 @@ mach_vm_map(
 	kern_return_t		kr;
 	vm_map_offset_t 	vmmaddr;
 
-	vmmaddr = (vm_map_offset_t) *address;
-
 	/* filter out any kernel-only flags */
 	if (flags & ~VM_FLAGS_USER_MAP)
 		return KERN_INVALID_ARGUMENT;
+	if (!mach_vm_range_fits((flags & VM_FLAGS_ANYWHERE) ? 0 : *address,
+	    initial_size))
+		return KERN_NO_SPACE;
+
+	vmmaddr = (vm_map_offset_t) *address;
 
 	kr = vm_map_enter_mem_object(target_map,
 				       &vmmaddr,
@@ -1029,6 +1075,9 @@ mach_vm_remap(
 	/* filter out any kernel-only flags */
 	if (flags & ~VM_FLAGS_USER_REMAP)
 		return KERN_INVALID_ARGUMENT;
+	if (!mach_vm_range_fits(memory_address, size) ||
+	    !mach_vm_range_fits((flags & VM_FLAGS_ANYWHERE) ? 0 : *address, size))
+		return KERN_INVALID_ADDRESS;
 
 	map_addr = (vm_map_offset_t)*address;
 
@@ -1132,6 +1181,8 @@ mach_vm_wire(
 
 	if (access & ~VM_PROT_ALL || (start + size < start))
 		return KERN_INVALID_ARGUMENT;
+	if (!mach_vm_range_fits(start, size))
+		return KERN_INVALID_ADDRESS;
 
 	if (access != VM_PROT_NONE) {
 		rc = vm_map_wire(map,
@@ -1243,6 +1294,8 @@ mach_vm_msync(
 
 	if (map == VM_MAP_NULL)
 		return(KERN_INVALID_TASK);
+	if (!mach_vm_range_fits(address, size))
+		return KERN_INVALID_ADDRESS;
 
 	return vm_map_msync(map, (vm_map_address_t)address,
 			(vm_map_size_t)size, sync_flags);
@@ -1344,6 +1397,8 @@ mach_vm_behavior_set(
 	mach_vm_size_t	size,
 	vm_behavior_t		new_behavior)
 {
+	if (!mach_vm_range_fits(start, size))
+		return KERN_INVALID_ADDRESS;
 	if ((map == VM_MAP_NULL) || (start + size < start))
 		return(KERN_INVALID_ARGUMENT);
 
@@ -1419,6 +1474,8 @@ mach_vm_region(
 	vm_map_offset_t 	map_addr;
 	vm_map_size_t 		map_size;
 	kern_return_t		kr;
+	if (!mach_vm_range_fits(*address, 0))
+		return KERN_INVALID_ADDRESS;
 
 	if (VM_MAP_NULL == map)
 		return KERN_INVALID_ARGUMENT;
@@ -1541,6 +1598,8 @@ mach_vm_region_recurse(
 	vm_map_address_t	map_addr;
 	vm_map_size_t		map_size;
 	kern_return_t		kr;
+	if (!mach_vm_range_fits(*address, 0))
+		return KERN_INVALID_ADDRESS;
 
 	if (VM_MAP_NULL == map)
 		return KERN_INVALID_ARGUMENT;
@@ -1664,6 +1723,8 @@ mach_vm_purgable_control(
 {
 	if (VM_MAP_NULL == map)
 		return KERN_INVALID_ARGUMENT;
+	if (!mach_vm_range_fits(address, 1))
+		return KERN_INVALID_ADDRESS;
 
 	return vm_map_purgable_control(map,
 				       vm_map_trunc_page(address, PAGE_MASK),
@@ -1746,6 +1807,8 @@ mach_vm_page_query(
 {
 	if (VM_MAP_NULL == map)
 		return KERN_INVALID_ARGUMENT;
+	if (!mach_vm_range_fits(offset, 1))
+		return KERN_INVALID_ADDRESS;
 
 	return vm_map_page_query_internal(
 		map,
@@ -1778,6 +1841,8 @@ mach_vm_page_info(
 	mach_msg_type_number_t	*count)
 {
 	kern_return_t	kr;
+	if (!mach_vm_range_fits(address, 1))
+		return KERN_INVALID_ADDRESS;
 
 	if (map == VM_MAP_NULL) {
 		return KERN_INVALID_ARGUMENT;

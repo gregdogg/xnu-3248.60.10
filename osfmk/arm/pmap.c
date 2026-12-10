@@ -1505,7 +1505,7 @@ vm_offset_t pmap_pte(pmap_t pmap, vm_offset_t virt)
      * This is because the TTBCR is set to 4kB, and all higher page table
      * address accesses will go to the kernel.
      */
-    if (pmap != kernel_pmap && virt >= _COMM_PAGE_BASE_ADDRESS)
+    if (pmap != kernel_pmap && virt >= VM_MAX_ADDRESS)
         return 0;
 
     /*
@@ -2054,7 +2054,7 @@ ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va)
     boolean_t is_priv = (pmap == kernel_pmap) ? TRUE : FALSE;
 
     /*
-     * TTBCR split means that commonpage is at 0x40000000, in kernel_pmap.
+     * The commpage is a kernel_pmap mapping (TTBR1) every task sees.
      */
     if (virt == _COMM_PAGE_BASE_ADDRESS) {
         ppn = 0;
@@ -2134,7 +2134,7 @@ ppnum_t pmap_find_phys_fvtp(pmap_t pmap, addr64_t va)
     disable_preemption();
 
     /*
-     * TTBCR split means that commonpage is at 0x40000000, in kernel_pmap.
+     * The commpage is a kernel_pmap mapping (TTBR1) every task sees.
      */
     if (virt == _COMM_PAGE_BASE_ADDRESS) {
         ppn = 0;
@@ -2869,7 +2869,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
     /*
      * Only low addresses are supported for user pmaps.
      */
-    if (va > _COMM_PAGE_BASE_ADDRESS && pmap != kernel_pmap) {
+    if (va >= VM_MAX_ADDRESS && pmap != kernel_pmap) {
         kprintf("pmap_enter_options: low address 0x%08X is invalid for pmap %p\n", va, pmap);
         return KERN_INVALID_ARGUMENT;
     }
@@ -2924,7 +2924,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
         template_pte |= pmap_vm_prot_to_page_flags(pmap, prot, wired, 0);
 
         if (va == _COMM_PAGE_BASE_ADDRESS)
-            template_pte |= L2_ACCESS_USER;
+            template_pte = (template_pte & ~(L2_ACCESS_PRW | L2_ACCESS_APX)) | L2_ACCESS_USER;   /* AP=10: kernel RW, user RO */
 
         /*
          * Add cacheability attributes.
@@ -3112,7 +3112,7 @@ kern_return_t pmap_enter_options(pmap_t pmap, vm_map_offset_t va, ppnum_t pa, vm
      * Hack for commpage, how is this to be done?
      */
     if (va == _COMM_PAGE_BASE_ADDRESS)
-        template_pte |= L2_ACCESS_USER;
+        template_pte = (template_pte & ~(L2_ACCESS_PRW | L2_ACCESS_APX)) | L2_ACCESS_USER;   /* AP=10: kernel RW, user RO */
 
     /*
      * Add cacheability attributes.

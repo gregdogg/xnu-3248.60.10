@@ -101,12 +101,15 @@ typedef	natural_t		vm_size_t;
  * where the size of the map is not known - or we don't
  * want to have to distinguish.
  */
-//#if defined(__IPHONE_OS_VERSION_MIN_REQUIRED) && (__IPHONE_OS_VERSION_MIN_REQUIRED < __IPHONE_5_0)
-
-/* We target iOS 4.3 for compatibility. */
-typedef uint32_t		mach_vm_address_t;
-typedef uint32_t		mach_vm_offset_t;
-typedef uint32_t		mach_vm_size_t;
+/*
+ * 64 bits, as in every iOS 32-bit user ABI from iOS 5 on: iOS 9.3.5 armv7
+ * libSystem passes 64-bit mach_vm_* values to the Mach traps and in MIG
+ * messages (mach_vm.defs). The kernel's own vm_map_* types stay 32-bit:
+ * the ARM pmap and VM work in the 32-bit address space.
+ */
+typedef uint64_t		mach_vm_address_t;
+typedef uint64_t		mach_vm_offset_t;
+typedef uint64_t		mach_vm_size_t;
 
 typedef uint32_t		vm_map_offset_t;
 typedef uint32_t		vm_map_address_t;

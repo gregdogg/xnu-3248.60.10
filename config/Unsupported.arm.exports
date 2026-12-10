@@ -102,4 +102,4 @@ _thread_call_func_cancel
 _thread_call_func_delayed
 _udbinfo
 _PE_state
-__ZN11IOMemoryMap9wireRangeEjjj
+__ZN11IOMemoryMap9wireRangeEjyy

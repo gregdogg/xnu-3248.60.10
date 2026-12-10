@@ -78,7 +78,8 @@
 #if defined (__arm__)
 
 #define VM_MIN_ADDRESS		((vm_address_t) 0x00000000)
-#define VM_MAX_ADDRESS		((vm_address_t) 0x80000000)
+/* TTBCR.N = 2: user page tables (TTBR0) cover 1 GB; the commpage is at 0xFFFF4000. */
+#define VM_MAX_ADDRESS		((vm_address_t) 0x40000000)
 
 #define HIGH_EXC_VECTORS	((vm_address_t) 0xFFFF0000)
 

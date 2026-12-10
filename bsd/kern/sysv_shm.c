@@ -482,10 +482,15 @@ shmat(struct proc *p, struct shmat_args *uap, user_addr_t *retval)
 	for (shm_handle = CAST_DOWN(void *, shmseg->u.shm_internal);/* tunnel */
 	     shm_handle != NULL;
 	     shm_handle = shm_handle->shm_handle_next) {
+		/*
+		 * vm_map_offset_t may be narrower than mach_vm_address_t
+		 * (32-bit ARM), so go through a correctly sized temporary.
+		 */
+		vm_map_offset_t	seg_va = (vm_map_offset_t)attach_va;
 
 		rv = vm_map_enter_mem_object(
 			current_map(),		/* process map */
-			&attach_va,		/* attach address */
+			&seg_va,		/* attach address */
 			shm_handle->shm_handle_size, /* segment size */
 			(mach_vm_offset_t)0,	/* alignment mask */
 			VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
@@ -499,7 +504,7 @@ shmat(struct proc *p, struct shmat_args *uap, user_addr_t *retval)
 			goto out;
 
 		mapped_size += shm_handle->shm_handle_size;
-		attach_va = attach_va + shm_handle->shm_handle_size;
+		attach_va = (mach_vm_address_t)seg_va + shm_handle->shm_handle_size;
 	}
 
 	shmmap_s->shmid = uap->shmid;

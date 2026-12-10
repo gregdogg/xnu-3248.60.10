@@ -105,15 +105,21 @@ extern void *find_user_regs(thread_t);
 /*
  * 32-bit ARM syscall ABI (as used by the iOS armv7 Libsyscall stubs):
  *   r12        syscall number (0 = indirect: number in r0, args from r1)
- *   r0-r6      first seven 32-bit argument words
- *   [sp+0...]  any further words (no shadow space is reserved for r0-r6)
+ *   r0-r3      argument words 0-3
+ *   r4-r6, r8  argument words 4-7 (r7 is the frame pointer and skipped)
+ *   [sp+32...] words 8 and up: the stub pushes {r4, r5, r6, r8} (16 bytes)
+ *              after ldm-ing words 4-7 from the caller's sp+0..12, so the
+ *              caller's word 8 sits at its sp+16 = the trapping sp+32
+ * arm_get_syscall_words() in osfmk/arm/trap.c implements this for both
+ * BSD syscalls and Mach traps.
  * Arguments are a flat sequence of 32-bit words; a 64-bit argument takes
  * two consecutive words.  syscall_arg_t is 32 bits on this port, so the
  * sysproto.h argument structures have exactly that layout and the words
  * are copied as-is, with no munging.
  * On return the carry flag is set on error (r0 = errno) and clear on success.
  */
-#define ARM_SYSCALL_REG_ARGS    7
+extern int arm_get_syscall_words(arm_saved_state_t *state, unsigned int first,
+                                 unsigned int nwords, uint32_t *out);
 
 #define code_is_kdebug_trace(code) (((code) == SYS_kdebug_trace) ||   \
                                     ((code) == SYS_kdebug_trace64) || \
@@ -142,24 +148,15 @@ arm_get_syscall_args(struct uthread *uthread, arm_saved_state_t *state,
                      const struct sysent *callp, int flavor)
 {
     size_t nbytes = callp->sy_arg_bytes;
-    size_t regbytes = (ARM_SYSCALL_REG_ARGS - flavor) * sizeof(uint32_t);
 
     if (nbytes == 0)
         return 0;
-    if (__improbable(nbytes > sizeof(uthread->uu_arg)))
+    if (__improbable(nbytes > sizeof(uthread->uu_arg) || (nbytes & 3) != 0))
         return EINVAL;
 
-    if (nbytes <= regbytes) {
-        memcpy(uthread->uu_arg, &state->r[flavor], nbytes);
-        return 0;
-    }
-
-    /* Spillover: register words first, the rest from the user stack. */
-    memcpy(uthread->uu_arg, &state->r[flavor], regbytes);
-    if (copyin((user_addr_t)state->sp,
-               (char *)uthread->uu_arg + regbytes, nbytes - regbytes) != 0)
-        return EFAULT;
-    return 0;
+    return arm_get_syscall_words(state, (unsigned int)flavor,
+                                 (unsigned int)(nbytes / sizeof(uint32_t)),
+                                 (uint32_t *)uthread->uu_arg);
 }
 
 static void

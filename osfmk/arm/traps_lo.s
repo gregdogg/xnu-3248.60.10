@@ -141,43 +141,16 @@ swi_trap_ret:
     ble     swi_unix
 
 swi_mach:
-    /* Load the mach function from the mach trap table and call it. */
-    adr     lr, swi_exit
-    mov     r4, r5
-    cmp     r5, #0x80
-    bge     swi_mach_error
-    LOAD_ADDR(r1, mach_trap_table)
-
-    mov     r11, #MACH_TRAP_SIZE
-    mla     r1, r5, r11, r1             @ &mach_trap_table[r5]
-
-    ldr     r1, [r1, #MACH_TRAP_FUNCTION]
-    LOAD_ADDR(r2, kern_invalid)
-
+    /*
+     * Mach trap (r12 < 0).  arm_mach_syscall() (trap.c) validates the
+     * trap number, gathers the argument words from r0-r3, r4, r5, r6, r8
+     * and the user stack the way iOS libsystem_kernel passes them, calls
+     * the trap and returns to user space itself.
+     */
     mov     r0, r8
-    teq     r1, r2
-    beq     swi_mach_error
-    bx      r1
-swi_exit64:
-    str     r1, [r8, #4]
-swi_exit:
-    /* Exit and go back. */
-    str     r0, [r8]
-    mov     r0, r8
-    blx     _mach_syscall_trace
-    bl      _thread_exception_return
+    blx     _arm_mach_syscall
 
     mov     r0, #0x80
-    b       irqvec_panic
-
-swi_mach_error:
-    /* There was an error processing the Mach system call, panic. */
-    mov     r0, #7
-    mov     r1, r4
-    mov     r2, #1
-    blx     _doexception
-
-    mov     r0, #0x81
     b       irqvec_panic
 
 swi_unix:
@@ -199,7 +172,20 @@ swi_trap_table:
     b       thread_get_cthread_trap
 
 swi_trap_tb:
-    /* Fast return */
+    /*
+     * Fast mach_absolute_time trap (r12 == -3).  iOS libSystem takes this
+     * path whenever _COMM_PAGE_USER_TIMEBASE is 0 and expects the 64-bit
+     * time back in r0:r1.  Nothing is saved to the PCB: IRQs stay masked
+     * (as on exception entry) and every user register except r0/r1 comes
+     * back unchanged, including the caller-saved r2, r3, r9 and r12.
+     */
+    LoadThreadRegister(sp)
+    ldr     sp, [sp, #TH_PCB_ISS]
+    push    {r2, r3, r9, r12, lr}
+    sub     sp, sp, #4                  @ keep the C call 8-byte aligned
+    blx     _mach_absolute_time
+    add     sp, sp, #4
+    pop     {r2, r3, r9, r12, lr}
     movs    pc, lr
 
 icache_inv_trap:

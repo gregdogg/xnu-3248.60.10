@@ -102,9 +102,9 @@ type mach_port_context_t = uint32_t;
  * maximum pointer, offset, etc... supported on the
  * platform.
  */
-type mach_vm_address_t = uint32_t;
-type mach_vm_offset_t = uint32_t;
-type mach_vm_size_t = uint32_t;
+type mach_vm_address_t = uint64_t;
+type mach_vm_offset_t = uint64_t;
+type mach_vm_size_t = uint64_t;
 
 #if	MACH_IPC_COMPAT
 /*
