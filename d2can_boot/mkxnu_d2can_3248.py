@@ -138,8 +138,12 @@ R_MDP_VIDEO, R_MDP_LCDC = 0x78, 0x7C           # MDP DSI_VIDEO_EN / LCDC_EN at h
 R_SCTLR_INF = 0x80                             # SCTLR while inflating (MMU + caches on)
 R_K_EARLY, R_K_MASK = 0x84, 0x88               # XNU arm_init checkpoint: last, and bit n per one reached
 # Early exception catcher (vectors at TLM_PA + TLM_SPAN, VBAR set by the trampoline and by arm_init):
-H_SPIN, H_CYC_ENTRY, H_CYC_KERN, H_CYC_LAST = 0x20, 0x24, 0x28, 0x2C   # header: spin test (arm_init.c)
-SPIN_STEPS = 64
+# Header +0x20..+0x3C, cleared by the stub each boot: a clock for this boot.
+# PMCCNTR counts CPU cycles / 64 from caches_on; the KPSS GPT counts the 32 kHz sleep clock.
+H_NSUB, H_CYC_ENTRY, H_CYC_KERN, H_CYC_LAST = 0x20, 0x24, 0x28, 0x2C   # arm_init.c: sub writes, cycles
+H_GPT_WDT, H_GPT_PMU, H_GPT_ENTRY, H_WDT_S = 0x30, 0x34, 0x38, 0x3C   # GPT at watchdog start, PMU reset,
+                                                                     # XNU entry; --wdt seconds
+GPT_COUNT_OFF, GPT_ENABLE_OFF, GPT_HZ = 0x08, 0x0C, 32765
 TLM_PANEL = 0x40                               # header +0x40..+0x7F: panel bring-up (d2can_boot/panel)
 PANEL_MAGIC = 0x4C4E4150                       # "PANL"
 PANEL_FIELDS = ["magic", "power step", "power rc", "DSI step", "DSI rc", "init cmds", "late cmds", "panel ID",
@@ -157,7 +161,7 @@ EVEC_MAGIC = 0x43455658                        # "XVEC", at the vector table + 0
 R_TEST_TRAMP, R_TEST_KERN = 0xF8, 0xFC
 TEST_MAGIC, PASS_MAGIC = 0x54534554, 0x53534150  # "TEST", "PASS"
 R_K_SUB = 0x8C                                 # XNU sub-checkpoint around attach/PE_early_puts (last one)
-K_SUBS = {0x11: "attach: KERN written", 0x14: "attach: spin test done", 0x12: "attach: VBAR -> catcher", 0x13: "attach: catcher self-test passed",
+K_SUBS = {0x11: "attach: KERN written", 0x15: "attach: -tlmnovbar, XNU vectors kept", 0x12: "attach: VBAR -> catcher", 0x13: "attach: catcher self-test passed",
           0x21: "PE_early_puts entered", 0x22: "PE_early_puts: back from dbg_tlm_putc",
           0x23: "PE_early_puts: back from PE_semihost_write_char", 0x24: "PE_early_puts: string done",
           0x31: "dbg_tlm_putc entered", 0x32: "dbg_tlm_putc: byte stored", 0x33: "dbg_tlm_putc: position stored"}
@@ -740,7 +744,17 @@ def cyc_entry():
     """Trampoline: PMCCNTR (cycles / 64, started by caches_on) as XNU is entered."""
     if not tlm_on():
         return ""
-    return f"\tmrc\tp15, 0, r3, c9, c13, 0\n\tldr\tr12, ={TLM_PA:#x}\n\tstr\tr3, [r12, #{H_CYC_ENTRY:#x}]\n\tdsb\n"
+    return (f"\tmrc\tp15, 0, r3, c9, c13, 0\n\tldr\tr12, ={TLM_PA:#x}\n\tstr\tr3, [r12, #{H_CYC_ENTRY:#x}]\n"
+            f"{gpt_stamp(H_GPT_ENTRY)}\tdsb\n")
+
+
+def gpt_stamp(off, enable=False):
+    """Store the KPSS GPT count (32 kHz) in the header at off. Clobbers r3, r12."""
+    if not tlm_on():
+        return ""
+    en = f"\tmov\tr3, #1\n\tstr\tr3, [r12, #{GPT_ENABLE_OFF:#x}]\n" if enable else ""
+    return (f"\tldr\tr12, ={KPSS_TMR:#x}\n{en}\tldr\tr3, [r12, #{GPT_COUNT_OFF:#x}]\n"
+            f"\tldr\tr12, ={TLM_PA:#x}\n\tstr\tr3, [r12, #{off:#x}]\n")
 
 
 def evec():
@@ -878,6 +892,8 @@ def stub_telemetry(zimg, build_id, wdt):
 \tstr\tr3, [r2, #0x5c]
 \tmov\tr3, #1
 \tstr\tr3, [r2, #0x40]
+\tmov\tr3, #{wdt}
+\tstr\tr3, [r12, #{H_WDT_S:#x}]
 """
     return f"""
 \tmov\tr9, r0\t\t\t@ aboot's r0-r2 (r1 machine type, r2 ATAGs)
@@ -909,7 +925,7 @@ def stub_telemetry(zimg, build_id, wdt):
 \tldr\tr3, ={build_id & 0xFFFFFFFF:#x}
 \tstr\tr3, [r12, #12]
 \tmov\tr1, #0
-\tadd\tr0, r12, #0x20\t\t@ header +0x20..+0x3F: this boot's spin test
+\tadd\tr0, r12, #0x20\t\t@ header +0x20..+0x3F: this boot's clock
 \tmov\tr2, #8
 7:\tstr\tr1, [r0], #4
 \tsubs\tr2, r2, #1
@@ -943,7 +959,7 @@ def stub_telemetry(zimg, build_id, wdt):
 \tldr\tr2, ={zimg:#x}
 \tldr\tr3, [r2]
 \tstr\tr3, [r12, #{TLM_REC + R_ZIMG_WORD:#x}]
-{arm_wdt}{stage(1)}"""
+{arm_wdt}{gpt_stamp(H_GPT_WDT, enable=True)}{stage(1)}"""
 
 
 def mdp_mode():
@@ -1019,7 +1035,7 @@ def caches_on(tt):
     sctlr = tlm_store(R_SCTLR_INF, "r0")
     return f"""\tmov\tr0, #0xd\t\t\t@ PMU: enable, reset, cycle counter / 64
 \tmcr\tp15, 0, r0, c9, c12, 0
-\tmov\tr0, #0x80000000
+{gpt_stamp(H_GPT_PMU)}\tmov\tr0, #0x80000000
 \tmcr\tp15, 0, r0, c9, c12, 1
 \tldr\tr0, ={tt:#x}
 \tmov\tr1, #0
@@ -1373,23 +1389,35 @@ def decode_panel(w, pr):
        + ("  -> panel on, scanning out the stub's buffer" if ds == 9 and v["DSI rc"] == 0 else ""))
 
 
-def decode_spin(w, pr):
-    """Header +0x20..+0x2C: arm_init's spin test (this boot only)."""
-    n, e, k, l = (w(o) for o in (H_SPIN, H_CYC_ENTRY, H_CYC_KERN, H_CYC_LAST))
-    if not (k or n):
-        pr("  spin test: not reached" + (" (XNU entered but stopped before attach)" if e else
-                                         " (no data: image without it)"))
+def decode_clock(w, pr):
+    """Header +0x20..+0x3C: when this boot got where it did, in seconds since the watchdog started."""
+    n, e, k, l = (w(o) for o in (H_NSUB, H_CYC_ENTRY, H_CYC_KERN, H_CYC_LAST))
+    g_wdt, g_pmu, g_ent, wdt = (w(o) for o in (H_GPT_WDT, H_GPT_PMU, H_GPT_ENTRY, H_WDT_S))
+    if not (g_pmu and g_ent and e):
+        pr("  clock: no data (image without it, or XNU was not entered)")
         return
-
-    def ms(c):          # PMCCNTR counts cycles / 64; a range for 384 MHz .. 1.5 GHz
-        return f"{c * 64 / 1.5e6:.0f}-{c * 64 / 384e3:.0f} ms"
-
-    pr(f"  spin test: {n} of {SPIN_STEPS} steps" + ("  (completed)" if n == SPIN_STEPS else
-       "  (CPU stopped mid-spin: something outside the code stops it)" if k else ""))
-    if e and k:
-        pr(f"    XNU entry -> attach: {(k - e) & 0xFFFFFFFF} x64 cycles ({ms((k - e) & 0xFFFFFFFF)})")
-    if k and l:
-        pr(f"    attach -> last step: {(l - k) & 0xFFFFFFFF} x64 cycles ({ms((l - k) & 0xFFFFFFFF)})")
+    secs = ((g_ent - g_pmu) & 0xFFFFFFFF) / GPT_HZ
+    if secs <= 0:
+        pr(f"  clock: GPT did not advance ({g_pmu:#x} -> {g_ent:#x}): the sleep-clock timer is not counting")
+        return
+    mhz = e * 64 / secs / 1e6
+    t_ent = ((g_ent - g_wdt) & 0xFFFFFFFF) / GPT_HZ
+    pr(f"  clock: CPU {mhz:.0f} MHz (cycle counter against the 32 kHz timer)"
+       + (f"; watchdog {wdt} s" if wdt else "; no watchdog"))
+    pr(f"    XNU entered {t_ent:.2f} s after the stub started")
+    if not k:
+        pr("    XNU never attached to the block")
+        return
+    t_k = t_ent + ((k - e) & 0xFFFFFFFF) * 64 / (mhz * 1e6)
+    pr(f"    attach at {t_k:.3f} s")
+    if l:
+        t_l = t_ent + ((l - e) & 0xFFFFFFFF) * 64 / (mhz * 1e6)
+        left = f", {wdt - t_l:.2f} s before the watchdog bite" if wdt else ""
+        pr(f"    last sub-checkpoint ({n} written) at {t_l:.3f} s{left}")
+        if wdt and wdt - t_l < 1.0:
+            pr("    -> progress stopped at the bite: the watchdog cut off a slow boot, not a hang")
+        elif wdt:
+            pr("    -> progress stopped well before the bite: a real stop")
 
 
 def decode_tlm(data, base=TLM_PA, out=sys.stdout):
@@ -1470,8 +1498,8 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
             pr(f"  exception catcher self-test, MMU on (arm_init): {word.get(tk, hex(tk))}")
             sub = r(R_K_SUB)
             pr(f"  XNU sub-checkpoint: {sub:#x} ({K_SUBS.get(sub, 'none' if not sub else '?')})")
-            if title == "current boot":
-                decode_spin(w, pr)
+        if title == "current boot":
+            decode_clock(w, pr)
         if r(R_EXC) == EXC_MAGIC:
             decode_exc(r, pr)
         if r(R_K_MAGIC) == K_MAGIC:

@@ -79,12 +79,10 @@ volatile uint32_t *dbg_tlm;
 #define TLM_TEST_MAGIC  0x54534554u     /* "TEST": self-test request ... */
 #define TLM_PASS_MAGIC  0x53534150u     /* ... "PASS": the catcher's answer */
 /* Header words +0x20..+0x2C (this boot only; the stub clears them): spin test. */
-#define TLM_H_SPIN      (0x20u / 4)     /* spin steps completed (of TLM_SPIN_STEPS) */
+#define TLM_H_NSUB      (0x20u / 4)     /* sub-checkpoints written this boot */
 #define TLM_H_CYC_ENTRY (0x24u / 4)     /* PMCCNTR (cycles / 64) as the trampoline enters XNU */
 #define TLM_H_CYC_KERN  (0x28u / 4)     /* PMCCNTR at attach */
-#define TLM_H_CYC_LAST  (0x2Cu / 4)     /* PMCCNTR at the last completed step */
-#define TLM_SPIN_STEPS  64u
-#define TLM_SPIN_LOOPS  (1u << 24)      /* per step: about 1/64 s .. 1/16 s */
+#define TLM_H_CYC_LAST  (0x2Cu / 4)     /* PMCCNTR at the last sub-checkpoint */
 
 static inline uint32_t dbg_pmccntr(void)
 {
@@ -100,6 +98,22 @@ uint32_t dbg_tlm_vbar;                  /* catcher in use as VBAR, or 0 */
  * locore.s mapped it: identity, within 6 MB of the framebuffer's section and
  * outside the kernel window.
  */
+/* Whether the boot command line holds the word w (whole word, space separated). */
+static int dbg_cmdline_has(const char *cmdline, const char *w)
+{
+    uint32_t i, j;
+
+    for (i = 0; i < BOOT_LINE_LENGTH && cmdline[i]; i++) {
+        if (i && cmdline[i - 1] != ' ')
+            continue;
+        for (j = 0; w[j] && i + j < BOOT_LINE_LENGTH && cmdline[i + j] == w[j]; j++)
+            ;
+        if (!w[j] && (i + j >= BOOT_LINE_LENGTH || cmdline[i + j] == ' ' || !cmdline[i + j]))
+            return 1;
+    }
+    return 0;
+}
+
 void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t memsize)
 {
     uintptr_t pa = 0;
@@ -134,22 +148,12 @@ void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t 
     dbg_tlm = blk + TLM_REC / 4;
     dbg_tlm[DBG_TLM_K_POS] = 0;
     dbg_tlm[DBG_TLM_K_MAGIC] = TLM_K_MAGIC;
-    dbg_tlm_sub(0x11);
-
-    /*
-     * Spin test: about 1-3 s of a register-only loop, stamping progress and the
-     * cycle counter in the header. If the CPU dies here at a random step, it is
-     * being stopped from outside (time-based), not by the code that follows.
-     */
     blk[TLM_H_CYC_KERN] = dbg_pmccntr();
-    for (i = 0; i < TLM_SPIN_STEPS; i++) {
-        uint32_t n = TLM_SPIN_LOOPS;
-        __asm__ volatile("1:\tsubs %0, %0, #1\n\tbne 1b" : "+r"(n) :: "cc");
-        blk[TLM_H_CYC_LAST] = dbg_pmccntr();
-        blk[TLM_H_SPIN] = i + 1;
-        __asm__ volatile("dsb" ::: "memory");
+    dbg_tlm_sub(0x11);
+    if (dbg_cmdline_has(cmdline, "-tlmnovbar")) {     /* A/B test: keep XNU's own vectors */
+        dbg_tlm_sub(0x15);
+        return;
     }
-    dbg_tlm_sub(0x14);
 
     /*
      * locore.s pointed VBAR at XNU's vectors, whose handlers need state set
@@ -179,7 +183,11 @@ void dbg_tlm_sub(uint32_t n)
     volatile uint32_t *r = dbg_tlm;
 
     if (r) {
+        volatile uint32_t *h = r - TLM_REC / 4;
+
         r[DBG_TLM_K_SUB] = n;
+        h[TLM_H_CYC_LAST] = dbg_pmccntr();      /* when (decoder: clock) */
+        h[TLM_H_NSUB]++;
         __asm__ volatile("dsb" ::: "memory");
     }
 }
