@@ -134,8 +134,13 @@ L_map_window:
     bne     L_map_window
 
     /*
-     * Boot framebuffer: identity map the 6 MB from its base, strongly ordered
-     * (it is being scanned out), skipping any section inside the window.
+     * Boot framebuffer: identity map the 6 MB from its base, skipping any
+     * section inside the window. In DRAM (0x80000000 up on MSM8960) as Normal
+     * non-cacheable (TEX=001): scan-out still sees every write, and the
+     * loader's exception catcher, which sits in these sections after the
+     * telemetry block, can be executed (instruction fetches from Strongly-
+     * ordered memory are not guaranteed). Anything below stays strongly
+     * ordered, since it may be device space. Never XN (bit 4 clear).
      */
     ldr     r1, [r0, #BOOT_ARGS_VIDEO_BASE]
     movs    r1, r1, lsr #20
@@ -154,6 +159,8 @@ L_map_fb_store:
     mov     r8, r1, lsl #20
     orr     r8, r8, #0x400
     orr     r8, r8, #0x2
+    cmp     r1, #0x800
+    orrhs   r8, r8, #0x1000
     str     r8, [r4, r1, lsl #2]
 L_map_fb_next:
     add     r1, r1, #1

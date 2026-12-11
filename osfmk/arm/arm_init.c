@@ -76,6 +76,8 @@ volatile uint32_t *dbg_tlm;
 #define TLM_RING_SIZE   0x40000u
 #define TLM_SPAN        0x81000u        /* the loader's exception catcher follows the block */
 #define TLM_EVEC_MAGIC  0x43455658u     /* "XVEC" at catcher + 0x20 */
+#define TLM_TEST_MAGIC  0x54534554u     /* "TEST": self-test request ... */
+#define TLM_PASS_MAGIC  0x53534150u     /* ... "PASS": the catcher's answer */
 
 uint32_t dbg_tlm_vbar;                  /* catcher in use as VBAR, or 0 */
 
@@ -118,6 +120,7 @@ void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t 
     dbg_tlm = blk + TLM_REC / 4;
     dbg_tlm[DBG_TLM_K_POS] = 0;
     dbg_tlm[DBG_TLM_K_MAGIC] = TLM_K_MAGIC;
+    dbg_tlm_sub(0x11);
 
     /*
      * locore.s pointed VBAR at XNU's vectors, whose handlers need state set
@@ -128,6 +131,27 @@ void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t 
         ((volatile uint32_t *)(pa + TLM_SPAN))[8] == TLM_EVEC_MAGIC) {
         dbg_tlm_vbar = pa + TLM_SPAN;
         __asm__ volatile("mcr p15, 0, %0, c12, c0, 0\n\tisb" :: "r"(dbg_tlm_vbar) : "memory");
+        dbg_tlm_sub(0x12);
+        /*
+         * Self-test with the MMU on: an undefined instruction (UND mode, its
+         * own sp, so nothing of ours is touched); the catcher answers PASS
+         * and returns after it. A hang here means it cannot run.
+         */
+        dbg_tlm[DBG_TLM_K_TEST] = TLM_TEST_MAGIC;
+        __asm__ volatile("dsb\n\tudf #0xfe" ::: "memory", "cc");
+        if (dbg_tlm[DBG_TLM_K_TEST] == TLM_PASS_MAGIC)
+            dbg_tlm_sub(0x13);
+    }
+}
+
+/* Last sub-checkpoint reached (decoder: K_SUBS). */
+void dbg_tlm_sub(uint32_t n)
+{
+    volatile uint32_t *r = dbg_tlm;
+
+    if (r) {
+        r[DBG_TLM_K_SUB] = n;
+        __asm__ volatile("dsb" ::: "memory");
     }
 }
 
@@ -138,9 +162,12 @@ void dbg_tlm_putc(char c)
 
     if (!r)
         return;
+    dbg_tlm_sub(0x31);
     p = r[DBG_TLM_K_POS];
     ((volatile char *)r - TLM_REC + TLM_RING)[p % TLM_RING_SIZE] = c;
+    dbg_tlm_sub(0x32);
     r[DBG_TLM_K_POS] = p + 1;
+    dbg_tlm_sub(0x33);
 }
 
 extern uint8_t *irqstack;

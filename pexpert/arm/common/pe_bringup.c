@@ -45,13 +45,17 @@
  * Bringup function, use for semihosting. Prints to SYS_OUTPUT0.
  */
 extern void dbg_tlm_putc(char c);
+extern void dbg_tlm_sub(unsigned int n);   /* telemetry sub-checkpoint (osfmk/arm/arm_init.c) */
 
 void PE_early_puts(char *s)
 {
+    dbg_tlm_sub(0x21);
     while (*s != '\0') {
         dbg_tlm_putc(*s);
-        PE_semihost_write_char(*s);
+        dbg_tlm_sub(0x22);
+        PE_semihost_write_char(*s);     /* a bare "bx lr": the semihosting svc is compiled out */
+        dbg_tlm_sub(0x23);
         s++;
     }
-    return;
+    dbg_tlm_sub(0x24);
 }

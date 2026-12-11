@@ -34,11 +34,14 @@ extern void dbg_fb_set(uintptr_t base, uint32_t stride, uint32_t width,
 #define DBG_TLM_K_POS       0x1A    /* console bytes written */
 #define DBG_TLM_K_EARLY     0x21    /* last checkpoint (+0x84) */
 #define DBG_TLM_K_MASK      0x22    /* checkpoints reached, bit n (+0x88) */
+#define DBG_TLM_K_SUB       0x23    /* last sub-checkpoint (+0x8C) */
+#define DBG_TLM_K_TEST      0x3F    /* catcher self-test, MMU on (+0xFC) */
 #define DBG_MARK_VM_SWITCH  16      /* arm_vm_init: about to switch tables */
 extern volatile uint32_t *dbg_tlm;
 extern uint32_t dbg_tlm_vbar;
 extern void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t memsize);
 extern void dbg_tlm_putc(char c);
+extern void dbg_tlm_sub(uint32_t n);
 
 static inline void dbg_mark(uint32_t n)
 {

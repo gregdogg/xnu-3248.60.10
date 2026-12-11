@@ -491,7 +491,12 @@ void TouchPad_framebuffer_init(void)
     dbg_fb_set(va, PE_state.video.v_rowBytes, PE_state.video.v_width,
                PE_state.video.v_height, depth);
 
-    if (!PE_parse_boot_argn("-no-mdp-kick", tempbuf, sizeof(tempbuf))) {
+    /*
+     * Opt-in (-mdp-kick, the loader's --kick): restarting DMA_P only helps a
+     * command-mode panel. d2can's S6E8AA0 is a DSI video-mode panel that aboot
+     * has powered off, so it would only cost a register write per tick.
+     */
+    if (PE_parse_boot_argn("-mdp-kick", tempbuf, sizeof(tempbuf))) {
         vm_offset_t lcdc = ml_io_map(MDP_BASE_PA + MDP_LCDC_EN, PAGE_SIZE);
         vm_offset_t dsiv = ml_io_map(MDP_BASE_PA + MDP_DSI_VIDEO_EN, PAGE_SIZE);
         if (!(HwReg(lcdc) & 1) && !(HwReg(dsiv) & 1)) {

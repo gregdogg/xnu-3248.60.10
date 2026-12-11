@@ -13,9 +13,11 @@ addresses (uncached this takes about a minute; cached well under a second),
 writes everything back, restores aboot's SCTLR and jumps to the trampoline. That
 fills boot_args Video from the live MDP4 DMA_P scanout aboot left running
 (packed RGB888, stride 0x870 on d2can: the console draws 24 bpp) and enters XNU
-like iBoot would (MMU off, r0 = boot_args, physical). On a command-mode panel
-(MDP DSI_VIDEO_EN and LCDC_EN both 0) the loader and XNU start DMA_P after
-drawing so frames reach the screen (--no-kick, boot-arg -no-mdp-kick: off).
+like iBoot would (MMU off, r0 = boot_args, physical). With --kick, on a
+command-mode panel (MDP DSI_VIDEO_EN and LCDC_EN both 0) the loader and XNU
+start DMA_P after drawing (boot-arg -mdp-kick). Off by default: the d2can
+S6E8AA0 is a DSI video-mode panel that aboot powers off before the handoff, so
+nothing reaches its glass until the panel is brought up again.
 
 RAM window: PHYS (0x80300000; aboot owns 0x80000000..0x80300000) up to
 PHYS + MEMSIZE = 0x88600000, just below Samsung's sec_log at 0x88600008. With a
@@ -90,7 +92,7 @@ MDP_LCDC_EN = MDP_BASE + 0xC0000
 MDP_DSI_VIDEO_EN = MDP_BASE + 0xE0000
 KICK_FLAG = 0x80207FF4          # stub -> trampoline: 1 = command-mode panel, kick DMA_P after drawing
 SCTLR_SAVE = 0x80207FF0         # aboot's SCTLR while the stub runs with caches on (just above the stack)
-KICK = True                     # --no-kick clears it
+KICK = False                    # --kick sets it
 CACHED_INFLATE = True           # --uncached-inflate clears it
 KPSS_TMR = 0x0200A000           # KPSS timer block: WDT0_RST +0x38, EN +0x40, STS +0x44, BARK +0x4c, BITE +0x5c
 WDT_HZ = 32768                  # WDT0 counts the sleep clock
@@ -132,6 +134,15 @@ EXC_MAGIC = 0x50435845                         # "EXCP"
 EXC_FIELDS = ["vector", "lr", "spsr", "cpsr", "DFSR", "DFAR", "IFSR", "IFAR", "SCTLR", "TTBR0"] + \
              [f"r{i}" for i in range(13)] + ["sp (interrupted mode)", "lr (interrupted mode)"]
 EVEC_MAGIC = 0x43455658                        # "XVEC", at the vector table + 0x20: arm_init checks it
+# Catcher self-tests: write TEST to the word, execute an undefined instruction; the catcher
+# answers PASS and returns. The trampoline tests with the MMU off, arm_init with it on.
+R_TEST_TRAMP, R_TEST_KERN = 0xF8, 0xFC
+TEST_MAGIC, PASS_MAGIC = 0x54534554, 0x53534150  # "TEST", "PASS"
+R_K_SUB = 0x8C                                 # XNU sub-checkpoint around attach/PE_early_puts (last one)
+K_SUBS = {0x11: "attach: KERN written", 0x12: "attach: VBAR -> catcher", 0x13: "attach: catcher self-test passed",
+          0x21: "PE_early_puts entered", 0x22: "PE_early_puts: back from dbg_tlm_putc",
+          0x23: "PE_early_puts: back from PE_semihost_write_char", 0x24: "PE_early_puts: string done",
+          0x31: "dbg_tlm_putc entered", 0x32: "dbg_tlm_putc: byte stored", 0x33: "dbg_tlm_putc: position stored"}
 VECTORS = ["reset", "undefined instruction", "svc", "prefetch abort", "data abort", "unused", "irq", "fiq"]
 K_MAGIC = 0x4E52454B            # "KERN"
 STAGES = {1: "stub entered", 2: "inflating", 3: "inflated", 4: "trampoline", 5: "video decided", 6: "entering XNU"}
@@ -699,12 +710,31 @@ def evec():
     ents = "".join(f"\tb\tev{i}\n" for i in range(8))
     hands = "".join(f"ev{i}:\tldr\tsp, ev_regs\n\tstmia\tsp, {{r0-r12}}\n\tmov\tr0, #{i}\n\tb\tev_common\n"
                     for i in range(8))
+    t0, t1 = R_TEST_TRAMP - R_EXC, R_TEST_KERN - R_EXC
     return f"""
 	.align	5
 evec_start:
 {ents}	.word	{EVEC_MAGIC:#x}
 {hands}ev_common:
 	ldr	r12, ev_rec
+	@ self-test: an undefined instruction with TEST in a test word -> PASS, return after it
+	cmp	r0, #1
+	bne	4f
+	ldr	r2, ev_test
+	ldr	r3, ev_pass
+	ldr	r1, [r12, #{t0}]
+	cmp	r1, r2
+	streq	r3, [r12, #{t0}]
+	beq	3f
+	ldr	r1, [r12, #{t1}]
+	cmp	r1, r2
+	bne	4f
+	str	r3, [r12, #{t1}]
+3:	dsb
+	ldr	sp, ev_regs
+	ldmia	sp, {{r0-r12}}
+	movs	pc, lr
+4:
 	str	r0, [r12, #{o["vector"]}]
 	str	lr, [r12, #{o["lr"]}]
 	mrs	r1, spsr
@@ -751,6 +781,8 @@ evec_start:
 ev_rec:	.word	{rec:#x}
 ev_regs:	.word	{rec + o["r0"]:#x}
 ev_magic:	.word	{EXC_MAGIC:#x}
+ev_test:	.word	{TEST_MAGIC:#x}
+ev_pass:	.word	{PASS_MAGIC:#x}
 evec_end:
 """
 
@@ -759,8 +791,8 @@ def evec_install():
     """Copy the catcher next to the telemetry block and point VBAR at it. Clobbers r0-r3."""
     if not tlm_on():
         return ""
-    return f"""	adr	r0, evec_start
-	adr	r1, evec_end
+    return f"""	ldr	r0, =evec_start\t\t@ linked at its load address
+	ldr	r1, =evec_end
 	ldr	r2, ={TLM_PA + TLM_SPAN:#x}
 1:	ldr	r3, [r0], #4
 	str	r3, [r2], #4
@@ -772,6 +804,15 @@ def evec_install():
 	mov	r0, #0
 	mcr	p15, 0, r0, c7, c5, 0
 	isb
+	mrc	p15, 0, r1, c1, c0, 0\t@ high vectors would bypass VBAR
+	bic	r1, r1, #(1 << 13)
+	mcr	p15, 0, r1, c1, c0, 0
+	isb
+	ldr	r0, ={TLM_PA + TLM_REC + R_TEST_TRAMP:#x}\t@ self-test: the catcher must answer PASS
+	ldr	r1, ={TEST_MAGIC:#x}
+	str	r1, [r0]
+	dsb
+	.word	0xe7f000f0\t\t\t@ udf #0
 """
 
 
@@ -1318,6 +1359,15 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
             src = {0: "none", 1: "live DMA_P", 2: "fallback", 3: "--fb"}.get(r(R_FB_SRC), "?")
             pr(f"  boot_args {r(R_BOOT_ARGS):#x}  entry {r(R_ENTRY):#x}  XNU log {r(R_KLOG):#x}"
                f"  framebuffer {r(R_FB_PA):#x} ({src})")
+        tt, tk = r(R_TEST_TRAMP), r(R_TEST_KERN)
+        word = {0: "not run", TEST_MAGIC: "FAILED (no answer: VBAR not honoured or the catcher cannot run)",
+                PASS_MAGIC: "passed"}
+        if mask & (1 << 4) or tt:
+            pr(f"  exception catcher self-test, MMU off (trampoline): {word.get(tt, hex(tt))}")
+        if r(R_K_MAGIC) == K_MAGIC:
+            pr(f"  exception catcher self-test, MMU on (arm_init): {word.get(tk, hex(tk))}")
+            sub = r(R_K_SUB)
+            pr(f"  XNU sub-checkpoint: {sub:#x} ({K_SUBS.get(sub, 'none' if not sub else '?')})")
         if r(R_EXC) == EXC_MAGIC:
             decode_exc(r, pr)
         if r(R_K_MAGIC) == K_MAGIC:
@@ -1370,8 +1420,9 @@ def main():
                     help=f"telemetry block address, outside the RAM window; 0 = off (default {TLM_PA:#x})")
     ap.add_argument("--no-fb-fallback", action="store_true",
                     help="do not repoint DMA_P at a buffer of ours when aboot's is unusable")
-    ap.add_argument("--no-kick", action="store_true",
-                    help="never write MDP DMA_P_START (default: after drawing, on a command-mode panel)")
+    ap.add_argument("--kick", action="store_true",
+                    help="write MDP DMA_P_START after drawing on a command-mode panel (adds -mdp-kick)")
+    ap.add_argument("--no-kick", action="store_true", help=argparse.SUPPRESS)   # the default now
     ap.add_argument("--uncached-inflate", action="store_true",
                     help="inflate with the MMU and caches off, as aboot leaves them (slow)")
     ap.add_argument("--wdt", type=int, default=0, metavar="SECONDS",
@@ -1404,7 +1455,7 @@ def main():
     # aboot's splash buffer sits in the top 4 MB (0x88300000 on d2can): keep it out of XNU's RAM
     # and from under the compressed image whenever the live framebuffer is used.
     KMEM = MEMSIZE - (FB_RESERVE if live else 0)
-    KICK = not a.no_kick
+    KICK = a.kick and not a.no_kick
     CACHED_INFLATE = not a.uncached_inflate
     TLM_PA = a.tlm
     if TLM_PA and (TLM_PA % PAGE or (TLM_PA + TLM_SPAN) >> 20 != TLM_PA >> 20 or
@@ -1417,6 +1468,8 @@ def main():
     args = a.args + ((" rootdev=md0" if a.normal_boot else " rd=md0") if a.ramdisk else "")
     if TLM_PA:
         args += f" tlm={TLM_PA:#x}"
+    if KICK:
+        args += " -mdp-kick"
     ident = dict(IDENTITY, board_id=a.board_id, chip_id=a.chip_id)
     extra = list(a.prop)
     if a.model:
