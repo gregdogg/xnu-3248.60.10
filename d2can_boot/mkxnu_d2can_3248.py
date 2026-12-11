@@ -126,6 +126,13 @@ R_EXP_FIRST, R_EXP_LAST = 0x70, 0x74           # what those two words should be
 R_MDP_VIDEO, R_MDP_LCDC = 0x78, 0x7C           # MDP DSI_VIDEO_EN / LCDC_EN at handoff (both 0: command mode)
 R_SCTLR_INF = 0x80                             # SCTLR while inflating (MMU + caches on)
 R_K_EARLY, R_K_MASK = 0x84, 0x88               # XNU arm_init checkpoint: last, and bit n per one reached
+# Early exception catcher (vectors at TLM_PA + TLM_SPAN, VBAR set by the trampoline and by arm_init):
+R_EXC = 0x90                                   # +0 magic, then the words named in EXC_FIELDS
+EXC_MAGIC = 0x50435845                         # "EXCP"
+EXC_FIELDS = ["vector", "lr", "spsr", "cpsr", "DFSR", "DFAR", "IFSR", "IFAR", "SCTLR", "TTBR0"] + \
+             [f"r{i}" for i in range(13)] + ["sp (interrupted mode)", "lr (interrupted mode)"]
+EVEC_MAGIC = 0x43455658                        # "XVEC", at the vector table + 0x20: arm_init checks it
+VECTORS = ["reset", "undefined instruction", "svc", "prefetch abort", "data abort", "unused", "irq", "fiq"]
 K_MAGIC = 0x4E52454B            # "KERN"
 STAGES = {1: "stub entered", 2: "inflating", 3: "inflated", 4: "trampoline", 5: "video decided", 6: "entering XNU"}
 K_MARKS = {1: "arm_init entered", 2: "cpu_bootstrap", 3: "thread_bootstrap", 4: "cpu_init",
@@ -674,13 +681,98 @@ def trampoline(ba_phys, entry_phys, display, live_fb, stop, klog=0, static_fb=No
     return f"""
 \tcpsid\tif
 \tldr\tsp, ={STUB_SP:#x}
-{stage(4)}{consts}{band(2, 0xFF0000FF)}\tldr\tr4, ={ba_phys:#x}
+{stage(4)}{evec_install()}{consts}{band(2, 0xFF0000FF)}\tldr\tr4, ={ba_phys:#x}
 {fill}9:
 {stage(5)}{"1:	wfi" + chr(10) + "	b	1b" if stop else ""}
 {stage(6)}\tmov\tr0, r4
 \tldr\tpc, ={entry_phys:#x}
 \t.ltorg
-{helpers()}"""
+{helpers()}{evec() if tlm_on() else ""}"""
+
+
+def evec():
+    """Exception catcher, copied by the trampoline to TLM_PA + TLM_SPAN (identity-mapped by locore.s
+    until arm_vm_init): records the exception in the current boot record and spins. Position
+    independent; ARM; needs no stack. Works with the MMU on (identity) or off."""
+    rec = TLM_PA + TLM_REC + R_EXC
+    o = {n: 4 + 4 * i for i, n in enumerate(EXC_FIELDS)}
+    ents = "".join(f"\tb\tev{i}\n" for i in range(8))
+    hands = "".join(f"ev{i}:\tldr\tsp, ev_regs\n\tstmia\tsp, {{r0-r12}}\n\tmov\tr0, #{i}\n\tb\tev_common\n"
+                    for i in range(8))
+    return f"""
+	.align	5
+evec_start:
+{ents}	.word	{EVEC_MAGIC:#x}
+{hands}ev_common:
+	ldr	r12, ev_rec
+	str	r0, [r12, #{o["vector"]}]
+	str	lr, [r12, #{o["lr"]}]
+	mrs	r1, spsr
+	str	r1, [r12, #{o["spsr"]}]
+	mrs	r2, cpsr
+	str	r2, [r12, #{o["cpsr"]}]
+	mrc	p15, 0, r3, c5, c0, 0
+	str	r3, [r12, #{o["DFSR"]}]
+	mrc	p15, 0, r3, c6, c0, 0
+	str	r3, [r12, #{o["DFAR"]}]
+	mrc	p15, 0, r3, c5, c0, 1
+	str	r3, [r12, #{o["IFSR"]}]
+	mrc	p15, 0, r3, c6, c0, 2
+	str	r3, [r12, #{o["IFAR"]}]
+	mrc	p15, 0, r3, c1, c0, 0
+	str	r3, [r12, #{o["SCTLR"]}]
+	mrc	p15, 0, r3, c2, c0, 0
+	str	r3, [r12, #{o["TTBR0"]}]
+	@ sp/lr of the interrupted mode (user -> system), only for the ordinary PL1 modes
+	and	r1, r1, #0x1f
+	cmp	r1, #0x10
+	moveq	r1, #0x1f
+	mov	r3, #0
+	mov	r4, #0
+	cmp	r1, #0x11
+	cmpne	r1, #0x12
+	cmpne	r1, #0x13
+	cmpne	r1, #0x17
+	cmpne	r1, #0x1b
+	cmpne	r1, #0x1f
+	bne	1f
+	orr	r1, r1, #0xc0
+	msr	cpsr_c, r1
+	mov	r3, sp
+	mov	r4, lr
+	msr	cpsr_c, r2
+1:	str	r3, [r12, #{o["sp (interrupted mode)"]}]
+	str	r4, [r12, #{o["lr (interrupted mode)"]}]
+	ldr	r3, ev_magic
+	str	r3, [r12]
+	dsb
+2:	wfi
+	b	2b
+ev_rec:	.word	{rec:#x}
+ev_regs:	.word	{rec + o["r0"]:#x}
+ev_magic:	.word	{EXC_MAGIC:#x}
+evec_end:
+"""
+
+
+def evec_install():
+    """Copy the catcher next to the telemetry block and point VBAR at it. Clobbers r0-r3."""
+    if not tlm_on():
+        return ""
+    return f"""	adr	r0, evec_start
+	adr	r1, evec_end
+	ldr	r2, ={TLM_PA + TLM_SPAN:#x}
+1:	ldr	r3, [r0], #4
+	str	r3, [r2], #4
+	cmp	r0, r1
+	blo	1b
+	dsb
+	ldr	r0, ={TLM_PA + TLM_SPAN:#x}
+	mcr	p15, 0, r0, c12, c0, 0\t@ VBAR (SCTLR.V is 0: low vectors via VBAR)
+	mov	r0, #0
+	mcr	p15, 0, r0, c7, c5, 0
+	isb
+"""
 
 
 def stub_telemetry(zimg, build_id, wdt):
@@ -1107,6 +1199,57 @@ def parse_prop(s):
     return (path, key, v)
 
 
+FSR_STATUS = {0x01: "alignment fault", 0x02: "debug event", 0x03: "access flag fault (section)",
+              0x04: "instruction cache maintenance fault", 0x05: "translation fault (section)",
+              0x06: "access flag fault (page)", 0x07: "translation fault (page)",
+              0x08: "synchronous external abort", 0x09: "domain fault (section)", 0x0B: "domain fault (page)",
+              0x0C: "external abort on first-level table walk", 0x0D: "permission fault (section)",
+              0x0E: "external abort on second-level table walk", 0x0F: "permission fault (page)",
+              0x16: "asynchronous external abort", 0x18: "asynchronous parity error",
+              0x19: "synchronous parity error", 0x1C: "parity error on first-level walk",
+              0x1E: "parity error on second-level walk"}
+MODES = {0x10: "usr", 0x11: "fiq", 0x12: "irq", 0x13: "svc", 0x16: "mon", 0x17: "abt", 0x1A: "hyp",
+         0x1B: "und", 0x1F: "sys"}
+
+
+def fsr_text(fsr, data=False):
+    fs = (fsr & 0xF) | (fsr >> 6 & 0x10)
+    t = FSR_STATUS.get(fs, f"status {fs:#x}")
+    if data:
+        t += ", write" if fsr >> 11 & 1 else ", read"
+    return t
+
+
+def decode_exc(r, pr):
+    """The loader's exception catcher record (see evec())."""
+    f = {n: r(R_EXC + 4 + 4 * i) for i, n in enumerate(EXC_FIELDS)}
+    vec, lr, spsr = f["vector"], f["lr"], f["spsr"]
+    thumb = spsr >> 5 & 1
+    pc = {1: lr - (2 if thumb else 4), 3: lr - 4, 4: lr - 8}.get(vec, lr)
+    mmu = f["SCTLR"] & 1
+    where = "" if mmu or not (PHYS <= pc < PHYS + MEMSIZE) else \
+        f" = kernel VA {pc - PHYS + VIRT:#010x} (MMU was off: PA - {PHYS:#x} + {VIRT:#x})"
+    pr(f"  *** EXCEPTION caught by the loader's vectors: {VECTORS[vec & 7]} (vector {vec})")
+    pr(f"    faulting instruction at {pc & 0xFFFFFFFF:#010x}{where} ({'Thumb' if thumb else 'ARM'})")
+    pr(f"    interrupted mode {MODES.get(spsr & 0x1F, hex(spsr & 0x1F))}  SPSR {spsr:#010x}"
+       f"  (I={spsr >> 7 & 1} F={spsr >> 6 & 1} A={spsr >> 8 & 1})  CPSR {f['cpsr']:#010x}")
+    if vec == 4:
+        pr(f"    DFSR {f['DFSR']:#010x} ({fsr_text(f['DFSR'], True)})  DFAR {f['DFAR']:#010x}")
+    elif vec == 3:
+        pr(f"    IFSR {f['IFSR']:#010x} ({fsr_text(f['IFSR'])})  IFAR {f['IFAR']:#010x}")
+    else:
+        pr(f"    DFSR {f['DFSR']:#010x}  DFAR {f['DFAR']:#010x}  IFSR {f['IFSR']:#010x}  IFAR {f['IFAR']:#010x}")
+    sc = f["SCTLR"]
+    pr(f"    SCTLR {sc:#010x} (M={sc & 1} A={sc >> 1 & 1} C={sc >> 2 & 1} I={sc >> 12 & 1} V={sc >> 13 & 1}"
+       f" TE={sc >> 30 & 1})  TTBR0 {f['TTBR0']:#010x}")
+    regs = [f"r{i:<2} {f[f'r{i}']:#010x}" for i in range(13)]
+    for i in range(0, 13, 4):
+        pr("    " + "  ".join(regs[i:i + 4]))
+    pr(f"    sp {f['sp (interrupted mode)']:#010x}  lr {f['lr (interrupted mode)']:#010x}  (interrupted mode)")
+    pr("    Look the address up with: atos -arch armv7 -o <kernel> " + f"{(pc - PHYS + VIRT if where else pc) & 0xFFFFFFFF:#x}"
+       + "  (or llvm-objdump -d --start-address)")
+
+
 def decode_tlm(data, base=TLM_PA, out=sys.stdout):
     """Print a telemetry dump (bytes starting at the block, as dd from /dev/mem gives them)."""
     def w(off):
@@ -1175,6 +1318,8 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
             src = {0: "none", 1: "live DMA_P", 2: "fallback", 3: "--fb"}.get(r(R_FB_SRC), "?")
             pr(f"  boot_args {r(R_BOOT_ARGS):#x}  entry {r(R_ENTRY):#x}  XNU log {r(R_KLOG):#x}"
                f"  framebuffer {r(R_FB_PA):#x} ({src})")
+        if r(R_EXC) == EXC_MAGIC:
+            decode_exc(r, pr)
         if r(R_K_MAGIC) == K_MAGIC:
             ks, km = r(R_K_STAGE), r(R_K_MASK)
             order = [1, 2, 3, 4, 5, 6, 7, 16, 8, 9, 10, 11, 12, 13, 14, 15]
@@ -1262,8 +1407,10 @@ def main():
     KICK = not a.no_kick
     CACHED_INFLATE = not a.uncached_inflate
     TLM_PA = a.tlm
-    if TLM_PA and (TLM_PA % PAGE or not (TLM_PA >= PHYS + MEMSIZE or TLM_PA + TLM_SPAN <= STUB_PA - 0x8000)):
-        ap.error(f"--tlm {TLM_PA:#x}: needs a page-aligned {TLM_SPAN:#x}-byte block outside "
+    if TLM_PA and (TLM_PA % PAGE or (TLM_PA + TLM_SPAN) >> 20 != TLM_PA >> 20 or
+                   not (TLM_PA >= PHYS + MEMSIZE or TLM_PA + TLM_SPAN + PAGE <= STUB_PA - 0x8000)):
+        ap.error(f"--tlm {TLM_PA:#x}: needs a page-aligned {TLM_SPAN + PAGE:#x}-byte block (log + exception "
+                 f"catcher) inside one 1 MB section, outside "
                  f"{PHYS:#x}..{PHYS + MEMSIZE:#x} and the boot image")
     if not os.path.exists(a.kernel):
         sys.exit(f"{a.kernel}: not found; build the kernel first")

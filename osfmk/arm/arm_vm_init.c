@@ -429,6 +429,11 @@ void arm_vm_init(uint32_t mem_limit, boot_args * args)
      */
     kdb_printf("arm_vm_init: switching translation-tables now...\n");
     dbg_mark(DBG_MARK_VM_SWITCH);
+    if (dbg_tlm_vbar) {
+        /* The new tables do not map the loader's catcher: back to XNU's vectors. */
+        __asm__ volatile("mcr p15, 0, %0, c12, c0, 0\n\tisb" :: "r"(&ExceptionVectorsBase) : "memory");
+        dbg_tlm_vbar = 0;
+    }
     dbg_fb_set(0, 0, 0, 0, 0);
     dbg_tlm = NULL;     /* pe_apq8060.c maps the block again (tlm_attach) */
     set_mmu_ttb(cpu_ttb);

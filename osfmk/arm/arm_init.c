@@ -74,6 +74,10 @@ volatile uint32_t *dbg_tlm;
 #define TLM_REC         0x100u
 #define TLM_RING        0x1000u
 #define TLM_RING_SIZE   0x40000u
+#define TLM_SPAN        0x81000u        /* the loader's exception catcher follows the block */
+#define TLM_EVEC_MAGIC  0x43455658u     /* "XVEC" at catcher + 0x20 */
+
+uint32_t dbg_tlm_vbar;                  /* catcher in use as VBAR, or 0 */
 
 /*
  * Use the loader's telemetry block from tlm=<hex PA> in the command line if
@@ -114,6 +118,17 @@ void dbg_tlm_attach(const char *cmdline, uintptr_t fb, uintptr_t virt, uint32_t 
     dbg_tlm = blk + TLM_REC / 4;
     dbg_tlm[DBG_TLM_K_POS] = 0;
     dbg_tlm[DBG_TLM_K_MAGIC] = TLM_K_MAGIC;
+
+    /*
+     * locore.s pointed VBAR at XNU's vectors, whose handlers need state set
+     * up later in arm_init: until arm_vm_init use the loader's catcher, which
+     * records the fault in the block (same identity-mapped section).
+     */
+    if (((pa + TLM_SPAN) >> 20) == sec &&
+        ((volatile uint32_t *)(pa + TLM_SPAN))[8] == TLM_EVEC_MAGIC) {
+        dbg_tlm_vbar = pa + TLM_SPAN;
+        __asm__ volatile("mcr p15, 0, %0, c12, c0, 0\n\tisb" :: "r"(dbg_tlm_vbar) : "memory");
+    }
 }
 
 void dbg_tlm_putc(char c)
