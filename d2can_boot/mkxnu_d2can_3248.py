@@ -138,6 +138,8 @@ R_MDP_VIDEO, R_MDP_LCDC = 0x78, 0x7C           # MDP DSI_VIDEO_EN / LCDC_EN at h
 R_SCTLR_INF = 0x80                             # SCTLR while inflating (MMU + caches on)
 R_K_EARLY, R_K_MASK = 0x84, 0x88               # XNU arm_init checkpoint: last, and bit n per one reached
 # Early exception catcher (vectors at TLM_PA + TLM_SPAN, VBAR set by the trampoline and by arm_init):
+H_SPIN, H_CYC_ENTRY, H_CYC_KERN, H_CYC_LAST = 0x20, 0x24, 0x28, 0x2C   # header: spin test (arm_init.c)
+SPIN_STEPS = 64
 TLM_PANEL = 0x40                               # header +0x40..+0x7F: panel bring-up (d2can_boot/panel)
 PANEL_MAGIC = 0x4C4E4150                       # "PANL"
 PANEL_FIELDS = ["magic", "power step", "power rc", "DSI step", "DSI rc", "init cmds", "late cmds", "panel ID",
@@ -155,7 +157,7 @@ EVEC_MAGIC = 0x43455658                        # "XVEC", at the vector table + 0
 R_TEST_TRAMP, R_TEST_KERN = 0xF8, 0xFC
 TEST_MAGIC, PASS_MAGIC = 0x54534554, 0x53534150  # "TEST", "PASS"
 R_K_SUB = 0x8C                                 # XNU sub-checkpoint around attach/PE_early_puts (last one)
-K_SUBS = {0x11: "attach: KERN written", 0x12: "attach: VBAR -> catcher", 0x13: "attach: catcher self-test passed",
+K_SUBS = {0x11: "attach: KERN written", 0x14: "attach: spin test done", 0x12: "attach: VBAR -> catcher", 0x13: "attach: catcher self-test passed",
           0x21: "PE_early_puts entered", 0x22: "PE_early_puts: back from dbg_tlm_putc",
           0x23: "PE_early_puts: back from PE_semihost_write_char", 0x24: "PE_early_puts: string done",
           0x31: "dbg_tlm_putc entered", 0x32: "dbg_tlm_putc: byte stored", 0x33: "dbg_tlm_putc: position stored"}
@@ -728,10 +730,17 @@ def trampoline(ba_phys, entry_phys, display, live_fb, stop, klog=0, static_fb=No
 {stage(4)}{evec_install()}{consts}{band(2, 0xFF0000FF)}\tldr\tr4, ={ba_phys:#x}
 {fill}9:
 {stage(5)}{"1:	wfi" + chr(10) + "	b	1b" if stop else ""}
-{stage(6)}\tmov\tr0, r4
+{stage(6)}{cyc_entry()}\tmov\tr0, r4
 \tldr\tpc, ={entry_phys:#x}
 \t.ltorg
 {helpers()}{evec() if tlm_on() else ""}"""
+
+
+def cyc_entry():
+    """Trampoline: PMCCNTR (cycles / 64, started by caches_on) as XNU is entered."""
+    if not tlm_on():
+        return ""
+    return f"\tmrc\tp15, 0, r3, c9, c13, 0\n\tldr\tr12, ={TLM_PA:#x}\n\tstr\tr3, [r12, #{H_CYC_ENTRY:#x}]\n\tdsb\n"
 
 
 def evec():
@@ -899,8 +908,13 @@ def stub_telemetry(zimg, build_id, wdt):
 \tstr\tr6, [r12, #8]\t\t@ boot counter
 \tldr\tr3, ={build_id & 0xFFFFFFFF:#x}
 \tstr\tr3, [r12, #12]
-\tadd\tr0, r12, #{TLM_REC:#x}
 \tmov\tr1, #0
+\tadd\tr0, r12, #0x20\t\t@ header +0x20..+0x3F: this boot's spin test
+\tmov\tr2, #8
+7:\tstr\tr1, [r0], #4
+\tsubs\tr2, r2, #1
+\tbne\t7b
+\tadd\tr0, r12, #{TLM_REC:#x}
 \tmov\tr2, #64
 4:\tstr\tr1, [r0], #4
 \tsubs\tr2, r2, #1
@@ -1359,6 +1373,25 @@ def decode_panel(w, pr):
        + ("  -> panel on, scanning out the stub's buffer" if ds == 9 and v["DSI rc"] == 0 else ""))
 
 
+def decode_spin(w, pr):
+    """Header +0x20..+0x2C: arm_init's spin test (this boot only)."""
+    n, e, k, l = (w(o) for o in (H_SPIN, H_CYC_ENTRY, H_CYC_KERN, H_CYC_LAST))
+    if not (k or n):
+        pr("  spin test: not reached" + (" (XNU entered but stopped before attach)" if e else
+                                         " (no data: image without it)"))
+        return
+
+    def ms(c):          # PMCCNTR counts cycles / 64; a range for 384 MHz .. 1.5 GHz
+        return f"{c * 64 / 1.5e6:.0f}-{c * 64 / 384e3:.0f} ms"
+
+    pr(f"  spin test: {n} of {SPIN_STEPS} steps" + ("  (completed)" if n == SPIN_STEPS else
+       "  (CPU stopped mid-spin: something outside the code stops it)" if k else ""))
+    if e and k:
+        pr(f"    XNU entry -> attach: {(k - e) & 0xFFFFFFFF} x64 cycles ({ms((k - e) & 0xFFFFFFFF)})")
+    if k and l:
+        pr(f"    attach -> last step: {(l - k) & 0xFFFFFFFF} x64 cycles ({ms((l - k) & 0xFFFFFFFF)})")
+
+
 def decode_tlm(data, base=TLM_PA, out=sys.stdout):
     """Print a telemetry dump (bytes starting at the block, as dd from /dev/mem gives them)."""
     def w(off):
@@ -1437,6 +1470,8 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
             pr(f"  exception catcher self-test, MMU on (arm_init): {word.get(tk, hex(tk))}")
             sub = r(R_K_SUB)
             pr(f"  XNU sub-checkpoint: {sub:#x} ({K_SUBS.get(sub, 'none' if not sub else '?')})")
+            if title == "current boot":
+                decode_spin(w, pr)
         if r(R_EXC) == EXC_MAGIC:
             decode_exc(r, pr)
         if r(R_K_MAGIC) == K_MAGIC:
