@@ -61,7 +61,12 @@ on how aboot left it running.
 
 Usage: mkxnu_d2can_3248.py [--args "-v serial=3"] [--ramdisk root.hfs] [--stop] [-o out/xnu-d2can-3248.img]
        [--model iPod5,1] [--compatible "N78AP iPod5,1 AppleARM"] [--board-id N] [--chip-id N]
-       [--prop /product:KEY=u32:N] [--dt DeviceTree.bin]
+       [--prop /product:KEY=u32:N] [--dt DeviceTree.bin] [--no-panel]
+
+Display: aboot switches the S6E8AA0 panel off before the jump, so the stub powers it
+(PM8921 L8, GPIO 4, reset on PMIC GPIO 43), brings up DSI1 and starts MDP4 video scan-out
+of its own 720x1280 32-bpp buffer at the top of the RAM window (d2can_boot/panel, ported
+from gregdogg/d2xnu). Progress is in the telemetry header at +0x40; --no-panel skips it.
 
 Size limits: kernel + DeviceTree + ramdisk are inflated below the compressed copy, which
 sits at the top of the RAM window (about 110 MB of ramdisk with the default window), and
@@ -77,6 +82,8 @@ ROOT = os.path.dirname(HERE)
 KERNEL = os.path.join(ROOT, "BUILD/obj/DEVELOPMENT_ARM_MSM8960_TOUCHPAD/kernel.development.msm8960_touchpad")
 DTREE = os.path.join(ROOT, "fw/DeviceTree.n94ap.bin")
 INFLATE_C = os.path.join(HERE, "xnushim_d2can/inflate_stub.c")
+PANEL_DIR = os.path.join(HERE, "panel")    # S6E8AA0 + DSI1 + MDP4 bring-up, ported from gregdogg/d2xnu
+PANEL_SRCS = ("panel.c", "panel_power.c", "ssbi.c", "dsi.c", "mdp.c")
 OUT = os.path.join(ROOT, "out/xnu-d2can-3248.img")
 
 PHYS, VIRT = 0x80300000, 0x80000000
@@ -94,6 +101,8 @@ KICK_FLAG = 0x80207FF4          # stub -> trampoline: 1 = command-mode panel, ki
 SCTLR_SAVE = 0x80207FF0         # aboot's SCTLR while the stub runs with caches on (just above the stack)
 KICK = False                    # --kick sets it
 CACHED_INFLATE = True           # --uncached-inflate clears it
+PANEL = True                    # --no-panel clears it: power the panel and start DSI video in the stub
+STUB_MAX = 0x20000              # stub + panel code + stack stay below PHYS
 KPSS_TMR = 0x0200A000           # KPSS timer block: WDT0_RST +0x38, EN +0x40, STS +0x44, BARK +0x4c, BITE +0x5c
 WDT_HZ = 32768                  # WDT0 counts the sleep clock
 
@@ -129,6 +138,13 @@ R_MDP_VIDEO, R_MDP_LCDC = 0x78, 0x7C           # MDP DSI_VIDEO_EN / LCDC_EN at h
 R_SCTLR_INF = 0x80                             # SCTLR while inflating (MMU + caches on)
 R_K_EARLY, R_K_MASK = 0x84, 0x88               # XNU arm_init checkpoint: last, and bit n per one reached
 # Early exception catcher (vectors at TLM_PA + TLM_SPAN, VBAR set by the trampoline and by arm_init):
+TLM_PANEL = 0x40                               # header +0x40..+0x7F: panel bring-up (d2can_boot/panel)
+PANEL_MAGIC = 0x4C4E4150                       # "PANL"
+PANEL_FIELDS = ["magic", "power step", "power rc", "DSI step", "DSI rc", "init cmds", "late cmds", "panel ID",
+                "DSI PLL", "DSI_CTRL", "MDP video EN", "DSI ACK_ERR", "board rev", "L8 ctrl", "ticks", "DSI status"]
+PWR_STEPS = {1: "start", 2: "L8 read", 3: "L8 programmed", 4: "L8 verified", 5: "+2.2 V on", 6: "L8 on", 7: "reset done"}
+DSI_STEPS = {1: "resets", 2: "PHY", 3: "PLL locked", 4: "clocks", 5: "host", 6: "init cmds", 7: "video mode",
+             8: "MDP timing", 9: "done"}
 R_EXC = 0x90                                   # +0 magic, then the words named in EXC_FIELDS
 EXC_MAGIC = 0x50435845                         # "EXCP"
 EXC_FIELDS = ["vector", "lr", "spsr", "cpsr", "DFSR", "DFAR", "IFSR", "IFAR", "SCTLR", "TTBR0"] + \
@@ -625,6 +641,22 @@ fbfix:
     return out
 
 
+def panel_on():
+    """The stub powers the panel when it has a buffer of its own to scan out (the fallback)."""
+    return PANEL and FB_FALLBACK_PA != 0
+
+
+def panel_call():
+    """Stub: power the S6E8AA0, bring up DSI1 and start MDP4 video scan-out of FB_FALLBACK_PA
+    (720x1280 XRGB8888, stride 2880). aboot leaves the panel off and the DSI link down; only
+    DMA_P's registers survive. The trampoline then hands XNU this buffer at 32 bpp. MMU and
+    caches are still off here, so the DSI command DMA reads the stub's buffer straight from RAM."""
+    if not panel_on():
+        return ""
+    return f"\tblx\tpanel_bringup\t\t@ r0 = 0 or < 0; progress in telemetry +{TLM_PANEL:#x}\n" \
+           f"\tldr\tsp, ={STUB_SP:#x}\n"
+
+
 def fbfix(check_ram):
     return f"\tmov\tr0, #{1 if check_ram else 0}\n\tbl\tfbfix\n" if FB_FALLBACK_PA else ""
 
@@ -1062,7 +1094,7 @@ def inflate_stub(tramp_phys, start_phys, zimg, build_id=0, wdt=0, tt=0, words=(0
 _start:
 \tcpsid\tif
 \tldr\tsp, ={STUB_SP:#x}
-{stub_telemetry(zimg, build_id, wdt)}{mdp_mode()}{fbfix(False)}{dmap8_note()}{band(0, 0xFFFFFFFF)}{PROBE}
+{stub_telemetry(zimg, build_id, wdt)}{mdp_mode()}{fbfix(False)}{panel_call()}{dmap8_note()}{band(0, 0xFFFFFFFF)}{PROBE}
 {stage(2)}{caches_on(tt) if tt else ""}\tldr\tr0, ={zimg:#x}
 \tldr\tr1, ={start_phys:#x}
 \tadr\tr2, inflated
@@ -1086,10 +1118,19 @@ inflated:
 \t.ltorg
 {helpers()}{TLM_COPY if tlm_on() else ""}{DCACHE_FLUSH if tt else ""}""")
         subprocess.run([*t["asm"], s, "-o", o_s], check=True)
-        subprocess.run([*t["cc"], "-Os", "-ffreestanding", "-fno-builtin", "-nostdlib", "-c",
-                        INFLATE_C, "-o", o_c], check=True)
-        blob = link_binary([o_s, o_c], lds, d)
-    assert len(blob) <= 0x1000, f"inflate stub too big: {len(blob):#x}"
+        cflags = ["-Os", "-ffreestanding", "-fno-builtin", "-nostdlib"]
+        subprocess.run([*t["cc"], *cflags, "-c", INFLATE_C, "-o", o_c], check=True)
+        objs = [o_s, o_c]
+        if panel_on():
+            pdefs = [f"-DPANEL_FB={FB_FALLBACK_PA:#x}u", f"-DTLM_PA={TLM_PA:#x}u", f"-DTAGS_PA={TAGS_PA:#x}u"]
+            for src in PANEL_SRCS:
+                o = os.path.join(d, src + ".o")
+                subprocess.run([*t["cc"], *cflags, "-Wall", "-ffunction-sections", "-I", PANEL_DIR, *pdefs,
+                                "-c", os.path.join(PANEL_DIR, src), "-o", o], check=True)
+                objs.append(o)
+        blob = link_binary(objs, lds, d)
+    assert STUB_PA + len(blob) + 0x1000 <= PHYS, f"inflate stub too big: {len(blob):#x}"
+    assert len(blob) <= STUB_MAX, f"inflate stub too big: {len(blob):#x}"
     return blob
 
 
@@ -1291,6 +1332,30 @@ def decode_exc(r, pr):
        + "  (or llvm-objdump -d --start-address)")
 
 
+def decode_panel(w, pr):
+    """Header +0x40..+0x7F, written by d2can_boot/panel during this boot's stub."""
+    v = {n: w(TLM_PANEL + 4 * i) for i, n in enumerate(PANEL_FIELDS)}
+    if v["magic"] != PANEL_MAGIC:
+        pr("  panel bring-up: not run this boot (--no-panel, no fallback buffer, or the stub stopped before it)")
+        return
+
+    def rc(x):
+        return "ok" if x == 0 else f"error -{x & 0xFFFFFF}" if x >> 24 == 0xEE else f"{x:#x}"
+
+    ps, ds = v["power step"], v["DSI step"]
+    pr(f"  panel bring-up: power step {ps} ({PWR_STEPS.get(ps, '?')}) {rc(v['power rc'])};"
+       f" DSI step {ds} ({DSI_STEPS.get(ds, '?')}) {rc(v['DSI rc'])}")
+    for k in ("init cmds", "late cmds"):
+        pr(f"    {k}: {v[k] & 0xFFFF} sent, {v[k] >> 16} timed out")
+    pid = v["panel ID"]
+    pr(f"    panel ID {pid & 0xFF:02x} {pid >> 8 & 0xFF:02x} {pid >> 16 & 0xFF:02x}"
+       f"  L8 ctrl {v['L8 ctrl']:#x} (0xcd: on, 3.1 V)  board rev {v['board rev']:#x}")
+    pr(f"    DSI PLL {v['DSI PLL']:#x}  DSI_CTRL {v['DSI_CTRL']:#x} (want 0x1f3)  MDP video EN {v['MDP video EN']:#x}"
+       f"  ACK_ERR {v['DSI ACK_ERR']:#x}  status {v['DSI status']:#x}")
+    pr(f"    took {v['ticks']} ticks ({v['ticks'] / 32.765:.0f} ms)"
+       + ("  -> panel on, scanning out the stub's buffer" if ds == 9 and v["DSI rc"] == 0 else ""))
+
+
 def decode_tlm(data, base=TLM_PA, out=sys.stdout):
     """Print a telemetry dump (bytes starting at the block, as dd from /dev/mem gives them)."""
     def w(off):
@@ -1308,6 +1373,7 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
         return 1
     pr(f"telemetry v{w(4)} at {base:#x}: boot #{w(8)}, image built "
        f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(w(12)))}")
+    decode_panel(w, pr)
     for title, rec, ring in (("current boot", TLM_REC, TLM_RING), ("previous boot", TLM_PREV, TLM_PREV_RING)):
         r = lambda o: w(rec + o)
         if title == "previous boot" and w(8) <= 1:
@@ -1401,7 +1467,7 @@ def decode_tlm(data, base=TLM_PA, out=sys.stdout):
 
 
 def main():
-    global MEMSIZE, KMEM, FB_FALLBACK_PA, TLM_PA, KICK, CACHED_INFLATE
+    global MEMSIZE, KMEM, FB_FALLBACK_PA, TLM_PA, KICK, CACHED_INFLATE, PANEL
     if len(sys.argv) >= 3 and sys.argv[1] == "--decode":
         sys.exit(decode_tlm(open(sys.argv[2], "rb").read()))
     selftest()
@@ -1423,6 +1489,8 @@ def main():
     ap.add_argument("--kick", action="store_true",
                     help="write MDP DMA_P_START after drawing on a command-mode panel (adds -mdp-kick)")
     ap.add_argument("--no-kick", action="store_true", help=argparse.SUPPRESS)   # the default now
+    ap.add_argument("--no-panel", action="store_true",
+                    help="leave the panel as aboot left it (off) instead of powering it and starting DSI video")
     ap.add_argument("--uncached-inflate", action="store_true",
                     help="inflate with the MMU and caches off, as aboot leaves them (slow)")
     ap.add_argument("--wdt", type=int, default=0, metavar="SECONDS",
@@ -1457,6 +1525,7 @@ def main():
     KMEM = MEMSIZE - (FB_RESERVE if live else 0)
     KICK = a.kick and not a.no_kick
     CACHED_INFLATE = not a.uncached_inflate
+    PANEL = not a.no_panel
     TLM_PA = a.tlm
     if TLM_PA and (TLM_PA % PAGE or (TLM_PA + TLM_SPAN) >> 20 != TLM_PA >> 20 or
                    not (TLM_PA >= PHYS + MEMSIZE or TLM_PA + TLM_SPAN + PAGE <= STUB_PA - 0x8000)):

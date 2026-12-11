@@ -35,13 +35,14 @@
 #define _PEXPERT_APQ8060_H_
 
 /*
- * KPSS timer block. On the SGH-I747M (d2can) the DGT sits at +0x20, not at
- * APQ8060's +0x24: MATCH 0x20, COUNT 0x24, ENABLE 0x28, CLEAR 0x2c, CLK_CTL
- * 0x30, as the working m0xnu shim (d2can_boot/xnushim_d2can) uses. A DGT
- * match raises PPI 2 (ID 18), level triggered. The GPT is not used.
+ * KPSS timer block, Linux msm8960 layout: GPT at +0x04 (32 kHz sleep clock),
+ * DGT at +0x24: MATCH 0x24, COUNT 0x28, ENABLE 0x2c, CLEAR 0x30; the DGT
+ * clock divider is at +0x34 (3: 27 MHz PXO / 4 = 6.75 MHz). A DGT match
+ * raises PPI 1 (ID 17). Measured on the SGH-I747M by gregdogg/d2xnu
+ * (2026-12-04): 6750278 Hz, 999 ID-17 interrupts in 1 s at 1 kHz.
  */
 #define MSM_TMR_BASE             0x0200A000
-#define MSM_DGT_BASE            (0x20)
+#define MSM_DGT_BASE            (0x24)
 
 #define DGT_REG(off)            (MSM_DGT_BASE + (off))
 
@@ -49,7 +50,7 @@
 #define DGT_COUNT_VAL            DGT_REG(0x0004)
 #define DGT_ENABLE               DGT_REG(0x0008)
 #define DGT_CLEAR                DGT_REG(0x000C)
-#define DGT_CLK_CTL              DGT_REG(0x0010)
+#define DGT_CLK_CTL              (0x34)
 
 #define MSM_GIC_DIST_BASE        0x02000000
 #define MSM_GIC_CPU_BASE         0x02002000

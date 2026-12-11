@@ -64,10 +64,10 @@
  *
  *  - Timebase: the KPSS DGT counter, free running at 27 MHz / 4 = 6.75 MHz,
  *    extended to 64 bits in software (it wraps every 636 s).
- *    On d2can its registers start at +0x20 (MATCH, COUNT, ENABLE, CLEAR,
- *    CLK_CTL), as the m0xnu shim found on the phone.
+ *    Linux msm8960 layout: DGT registers from +0x24 (MATCH, COUNT, ENABLE,
+ *    CLEAR), divider at +0x34; measured on d2can by gregdogg/d2xnu.
  *  - Tick: the DGT match, re-armed 1/100 s ahead of the count, interrupt
- *    ID 18 (PPI 2, level) on the QGIC.
+ *    ID 17 (PPI 1) on the QGIC.
  *  - Console: the framebuffer the loader leaves scanning out (MDP4 DMA_P),
  *    passed in boot_args Video, plus a RAM log ring that survives a reset.
  *  - Reset: KPSS watchdog 0 bite.
@@ -99,7 +99,7 @@
 #define DGT_CLK_DIV_4       3u
 #define TICK_HZ             100u
 #define DGT_TICK            ((DGT_HZ + TICK_HZ / 2) / TICK_HZ)
-#define INT_DGT_MATCH       (GIC_PPI_START + 2)     /* ID 18, level */
+#define INT_DGT_MATCH       (GIC_PPI_START + 1)     /* ID 17 (irqs-8960.h: PPI 1) */
 #define GIC_SPURIOUS        1020u
 
 /* KPSS watchdog 0, in the same 4 KB block as the timers. */
