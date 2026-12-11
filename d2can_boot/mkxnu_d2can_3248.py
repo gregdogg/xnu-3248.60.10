@@ -653,7 +653,8 @@ def panel_call():
     caches are still off here, so the DSI command DMA reads the stub's buffer straight from RAM."""
     if not panel_on():
         return ""
-    return f"\tblx\tpanel_bringup\t\t@ r0 = 0 or < 0; progress in telemetry +{TLM_PANEL:#x}\n" \
+    # The catcher first: a fault in the bring-up is recorded (R_EXC) instead of hanging silently.
+    return f"{evec_install()}\tldr\tsp, ={STUB_SP:#x}\n\tblx\tpanel_bringup\t\t@ r0 = 0 or < 0; progress in telemetry +{TLM_PANEL:#x}\n" \
            f"\tldr\tsp, ={STUB_SP:#x}\n"
 
 
@@ -1116,9 +1117,11 @@ inflated:
 \tldr\tr4, ={tramp_phys:#x}
 \tbx\tr4
 \t.ltorg
-{helpers()}{TLM_COPY if tlm_on() else ""}{DCACHE_FLUSH if tt else ""}""")
+{helpers()}{TLM_COPY if tlm_on() else ""}{DCACHE_FLUSH if tt else ""}{evec() if tlm_on() and panel_on() else ""}""")
         subprocess.run([*t["asm"], s, "-o", o_s], check=True)
-        cflags = ["-Os", "-ffreestanding", "-fno-builtin", "-nostdlib"]
+        # aboot hands over with SCTLR.A = 1 (alignment faults) and the panel code runs before
+        # caches_on clears it: GCC otherwise merges byte loads into halfword/word loads.
+        cflags = ["-Os", "-ffreestanding", "-fno-builtin", "-nostdlib", "-mno-unaligned-access"]
         subprocess.run([*t["cc"], *cflags, "-c", INFLATE_C, "-o", o_c], check=True)
         objs = [o_s, o_c]
         if panel_on():
