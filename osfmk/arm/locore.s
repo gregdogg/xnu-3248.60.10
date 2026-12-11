@@ -286,12 +286,24 @@ mmu_initialized:
 #endif
 
     /* Enable unaligned memory access and caching */
+#ifdef _ARM_ARCH_7
+    mov     r4, #0
+    mcr     p15, 0, r4, c7, c5, 6   /* BPIALL: no stale predictions once Z is set */
+    dsb     sy
+    isb     sy
+#endif
     mrc     p15, 0, r4, c1, c0, 0
     orr     r4, r4, #(1 << 22)  /* Force unaligned accesses, fixes OMAP boot. */
     bic     r4, r4, #(1 << 1)
     orr     r4, r4, #(1 << 23)  /* Unaligned memory access */
     orr     r4, r4, #(1 << 12)  /* Enable I-cache */
+#ifdef _ARM_ARCH_7
+    orr     r4, r4, #(1 << 11)  /* Z: branch prediction, as Apple's and Linux's start-up code set it */
+#endif
     mcr     p15, 0, r4, c1, c0, 0
+#ifdef _ARM_ARCH_7
+    isb     sy
+#endif
 
     /* Invalid Data/Inst TLB */
     mov     r4, #0

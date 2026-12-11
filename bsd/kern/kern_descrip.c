@@ -120,6 +120,9 @@
 #include <stdbool.h>
 
 #include <hfs/hfs.h>
+#if !CONFIG_PROTECT && defined(__arm__)
+#include <sys/content_protection.h>	/* PROTECTION_CLASS_*, for the ARM fcntl stand-ins */
+#endif
 
 kern_return_t ipc_object_copyin(ipc_space_t, mach_port_name_t,
     mach_msg_type_name_t, ipc_port_t *);
@@ -2010,7 +2013,32 @@ fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
 		break;
 	}
 
-	
+#elif defined(__arm__)
+	/*
+	 * No content protection on this port (no AppleKeyStore, no SEP), but
+	 * iOS userspace (containermanagerd, then backboardd, lsd, SpringBoard)
+	 * fails hard when these fail. Every file is class D ("no protection"),
+	 * which is what it really is here; setting a class is accepted and has
+	 * no effect; the protection version is 0 (none).
+	 */
+	case F_GETPROTECTIONCLASS:
+	case F_SETPROTECTIONCLASS:
+	case F_GETPROTECTIONLEVEL:
+	case F_GETDEFAULTPROTLEVEL: {
+		int c = CAST_DOWN_EXPLICIT(int, uap->arg);
+
+		if (fp->f_type != DTYPE_VNODE) {
+			error = EBADF;
+			goto out;
+		}
+		if (uap->cmd == F_SETPROTECTIONCLASS &&
+		    (c < PROTECTION_CLASS_DEFAULT || c > PROTECTION_CLASS_F)) {
+			error = EINVAL;
+			goto out;
+		}
+		*retval = (uap->cmd == F_GETPROTECTIONCLASS) ? PROTECTION_CLASS_D : 0;
+		goto out;
+	}
 #endif /* CONFIG_PROTECT */
 
 	case F_MOVEDATAEXTENTS: {
